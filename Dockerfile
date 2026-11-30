@@ -1,7 +1,7 @@
 # The read-only UI: built and unit-tested here, shipped as static files only.
 # The UI and the companion build on the build machine's own architecture (their
 # output is the same for every image); only the last stage is per platform.
-FROM --platform=$BUILDPLATFORM node:26.13.0-alpine AS ui
+FROM --platform=$BUILDPLATFORM node:26.13.1-alpine AS ui
 WORKDIR /ui
 COPY ui/package.json ui/package-lock.json ui/.npmrc ./
 RUN npm ci --no-audit --no-fund
