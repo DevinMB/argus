@@ -3,6 +3,7 @@
 import base64
 import json
 import logging
+import subprocess
 
 import httpx
 import pytest
@@ -50,7 +51,7 @@ def test_a_fresh_repo_gets_one_job_per_dockerfile_and_a_weekly_cache():
     ci = p.files[".github/workflows/ci.yml"]
     assert ci.startswith(pipeline.MARK + f"{pipeline.VERSION})")
     doc = yaml.safe_load(ci)
-    assert set(doc["jobs"]) == {"backend", "frontend", "gate"}
+    assert set(doc["jobs"]) == {"backend", "frontend", "gate", "retry"}
     assert doc["jobs"]["gate"]["needs"] == ["backend", "frontend"]
     assert doc[True]["push"]["branches"] == ["trunk"]
     build = next(s for s in doc["jobs"]["backend"]["steps"] if s.get("name") == "Build")
@@ -145,9 +146,9 @@ def test_a_pipeline_argus_wrote_updates_in_place_and_keeps_its_settings():
         ("frontend", "ghcr.io/ann/shop-frontend", "frontend", "Dockerfile", "", False)]
     assert p.files[".github/workflows/ci.yml"] == first.files[".github/workflows/ci.yml"]
     assert ".github/dependabot.yml" in p.files  # Argus wrote it, so it gets the cooldown
-    assert any("to version 3, keeping its image names" in n for n in p.notes)
-    assert pipeline.pr_title(p) == "Update Argus's CI pipeline to version 3"
-    assert "New in version 3" in pipeline.pr_body(p)
+    assert any(f"to version {pipeline.VERSION}, keeping its image names" in n for n in p.notes)
+    assert pipeline.pr_title(p) == f"Update Argus's CI pipeline to version {pipeline.VERSION}"
+    assert f"New in version {pipeline.VERSION}" in pipeline.pr_body(p)
     # A branch other than the default keeps publishing from that branch.
     shared = pipeline.plan("ann", "shop", "main", PATHS, TEXTS, SHARED, True)
     again = pipeline.plan("ann", "shop", "main", PATHS, TEXTS,
@@ -309,3 +310,49 @@ def test_the_gate_merges_whatever_way_the_repo_allows_and_retries_a_moving_main(
     assert "for how in squash merge rebase" in run and "not allowed" in run
     assert "for try in 1 2 3 4 5 6" in run and 'exit 1' in run
     assert "--merge --delete-branch" not in run
+
+
+def test_a_failed_update_built_on_an_older_main_tries_once_more():
+    # Version 4: Dependabot opens several updates at once; one merged a moment ago
+    # (a new base image) can be all another lacked. Only patch and minor retry, and
+    # the gate also runs on the CI run the retry starts on the update's branch.
+    p = pipeline.plan("ann", "shop", "main", PATHS, TEXTS, None, False)
+    doc = yaml.safe_load(p.files[".github/workflows/ci.yml"])
+    retry, gate = doc["jobs"]["retry"], doc["jobs"]["gate"]
+    assert retry["needs"] == gate["needs"] == ["backend", "frontend"]
+    assert retry["if"].startswith("failure() && github.event_name == 'pull_request'")
+    assert "dependabot[bot]" in retry["if"]
+    assert "startsWith(github.ref_name, 'dependabot/')" in gate["if"]
+    run = retry["steps"][1]["run"]
+    assert retry["steps"][1]["if"] == ("steps.meta.outputs.kind == 'patch'"
+                                       " || steps.meta.outputs.kind == 'minor'")
+    assert 'if [ "$now" = "$BUILT_ON" ]' in run and "update-branch" in run
+    assert 'gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref "$BRANCH"' in run
+    # Values reach the scripts through env, never ${{ }} inside them.
+    for job in (gate, retry):
+        for step in job["steps"]:
+            assert "${{" not in step.get("run", "")
+
+
+@pytest.mark.parametrize("commits,title,kind", [
+    ("", "Update certifi requirement from >=2026.10.23 to >=2026.11.20", "minor"),
+    ("", "Bump recharts from 2.15.4 to 3.11.0 in /frontend", "major"),
+    ("", "Bump foo from 1.2.3 to 1.2.4", "patch"),
+    ("", "Bump zookeeper from 3.6 to 3.6.4", "patch"),
+    ("version-update:semver-minor\nversion-update:semver-patch", "Bump the updates group", "minor"),
+    ("version-update:semver-patch\nversion-update:semver-major", "Bump the updates group", "major"),
+    ("", "Bump the updates group with 3 updates", ""),
+])
+def test_the_gate_reads_the_kind_of_update_as_fetch_metadata_does(tmp_path, commits, title, kind):
+    p = pipeline.plan("ann", "shop", "main", PATHS, TEXTS, None, False)
+    script = yaml.safe_load(p.files[".github/workflows/ci.yml"])["jobs"]["gate"]["steps"][0]["run"]
+    gh = tmp_path / "gh"
+    gh.write_text('#!/bin/bash\ncase "$*" in\n  *"/commits"*) printf \'%s\\n\' "$FAKE_COMMITS" ;;\n'
+                  '  *"pulls?head="*) echo 7 ;;\n  *"/pulls/7"*) echo "$FAKE_TITLE" ;;\nesac\n')
+    gh.chmod(0o755)
+    out = tmp_path / "out"
+    env = {"PATH": f"{tmp_path}:/usr/bin:/bin", "GITHUB_REPOSITORY": "ann/shop",
+           "BRANCH": "dependabot/x", "GITHUB_OUTPUT": str(out),
+           "FAKE_COMMITS": commits, "FAKE_TITLE": title}
+    subprocess.run(["bash", "-c", script], env=env, check=True, capture_output=True)
+    assert f"kind={kind}\n" in out.read_text() and "pr=7\n" in out.read_text()
