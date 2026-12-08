@@ -265,7 +265,18 @@ jobs:
           if [ "$VERSION" = dev ]; then
             [ "$GITHUB_REF" = refs/heads/main ] && tags="$tags edge"
           else
-            tags="$tags $VERSION ${VERSION%.*} ${VERSION%%.*}"
+            tags="$tags $VERSION"
+            # 1.2 and 1 name the newest release in their line. Releases can build
+            # side by side (the gate starts one per merged update), and the older
+            # one finishing last moved :1 back to it (1.7.6 over 1.7.7): a build
+            # moves them only when no newer release tag exists. The tag is made
+            # before its build starts, so the older build always sees the newer.
+            versions=$(gh api "repos/$GITHUB_REPOSITORY/tags?per_page=100" --paginate --jq '.[].name' \
+              | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sed 's/^v//')
+            newest() { printf '%s\n' "$versions" | grep -E "^$1\." | sort -t. -k1,1n -k2,2n -k3,3n | tail -1; }
+            minor=${VERSION%.*} major=${VERSION%%.*}
+            if [ "$(newest "${minor//./\\.}")" = "$VERSION" ]; then tags="$tags $minor"; fi
+            if [ "$(newest "$major")" = "$VERSION" ]; then tags="$tags $major"; fi
           fi
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           # One image for amd64 and arm64 (a Raspberry Pi 4 or 5). The amd64 one is

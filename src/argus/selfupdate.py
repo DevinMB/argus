@@ -177,8 +177,19 @@ class SelfUpdate:
         if not rep or not s or s["host"] != host or rep.get("id") != s["id"]:
             return
         if rep.get("state") in ("ok", "failed", "rolled_back") and s["state"] != rep["state"]:
+            summary = str(rep.get("summary", ""))[:500]
+            mine, want = semver(own_version()), semver(s.get("to"))
+            if rep["state"] == "ok" and summary == "already up to date" and mine and want \
+                    and want > mine:
+                # The pull found nothing new, yet a newer release is out: the image's
+                # tag has not reached it (1.7.7, when :1 still named 1.7.6). Saying
+                # "up to date" there hides that nothing changed.
+                rep = {**rep, "state": "failed"}
+                summary = (f"{s['image']} is still {text(mine)}, so nothing changed."
+                           f" {text(want)} is released but its image has not reached that"
+                           " tag. Try again in a few minutes.")
             self.settings.set(STATE, {**s, "state": rep["state"],
-                                      "summary": str(rep.get("summary", ""))[:500],
+                                      "summary": summary,
                                       "log": str(rep.get("log", ""))[-8000:],
                                       "finished": self.clock()})
             log.info("Argus update on %s: %s", host, rep["state"])
