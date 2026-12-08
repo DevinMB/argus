@@ -22,6 +22,13 @@ token it needs, so the jobs that build and run a pull request's code cannot
 merge, push to a branch or start workflows; checkout leaves no token in .git
 for a build to read; and Dependabot waits a week before offering a new
 release, the time a hijacked package usually takes to be found and pulled.
+
+Version 4 (2026-12-08): Dependabot opens several updates at once, and one that
+merges (a new base image) can be all another lacked; that one had failed CI on
+the old default branch and sat until someone rebased it. A patch or minor update
+that fails after being built on an older default branch now gets one more try
+on the current one. The gate reads the kind of update from Dependabot's commits
+itself, so it also works on that second run.
 Security updates are not held back.
 """
 
@@ -35,7 +42,7 @@ from dataclasses import dataclass, field
 
 import yaml
 
-VERSION = 3
+VERSION = 4
 MARK = "# Made by Argus (pipeline "  # the first line; Argus offers updates while it stays
 LABEL = "waits-for-you"
 SKIP_DIRS = {"node_modules", "vendor", "test", "tests", "examples", "example", ".devcontainer",
@@ -46,7 +53,6 @@ CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1"
 BUILDX = "docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1"
 BUILD = "docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0"
 TRIVY = "aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0"
-METADATA = "dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0"
 
 
 @dataclass
@@ -330,29 +336,65 @@ jobs:
 """
     jobs = "\n\n".join(_job(i, default) for i in images)
     needs = ", ".join(i.job for i in images)
+    find = """          set -eu
+          # The update's kind, from Dependabot's own commits (the lines fetch-metadata
+          # reads): the largest change across every package it bumps.
+          owner=${GITHUB_REPOSITORY%%/*}
+          pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls?head=$owner:$BRANCH&state=open" \\
+            --jq '[.[] | select(.user.login == "dependabot[bot]")][0].number // empty')
+          [ -n "$pr" ] || { echo "No open Dependabot pull request for $BRANCH"; exit 0; }
+          types=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$pr/commits" \\
+            --jq '.[] | select(.author.login == "dependabot[bot]") | .commit.message' \\
+            | grep -o 'version-update:semver-[a-z]*' || true)
+          kind=
+          case $types in *major*) kind=major ;; *minor*) kind=minor ;; *patch*) kind=patch ;; esac
+          if [ -z "$kind" ]; then
+            # A requirement update ("from >=1.2.0 to >=1.3.0") names no kind: compare
+            # the versions in its title, as fetch-metadata does.
+            title=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$pr" --jq .title)
+            pair=$(printf '%s\\n' "$title" | sed -nE 's/.* from [^0-9]*([0-9][0-9.]*)[^ ]* to [^0-9]*([0-9][0-9.]*).*/\\1 \\2/p')
+            if [ -n "$pair" ]; then
+              from=${pair% *} to=${pair#* }
+              part() { v=$1.0.0; v=${v#*.}; echo "${v%%.*}"; }  # the minor of 1.2.3 is 2
+              if [ "${from%%.*}" != "${to%%.*}" ]; then kind=major
+              elif [ "$(part "$from")" != "$(part "$to")" ]; then kind=minor
+              else kind=patch; fi
+            fi
+          fi
+          echo "pr=$pr" >> "$GITHUB_OUTPUT"
+          echo "kind=$kind" >> "$GITHUB_OUTPUT"
+          echo "#$pr: ${kind:-unknown} update" """.rstrip()
     gate = f"""
 
-  # Dependabot pull requests only, and only after every image passed.
+  # Dependabot pull requests only, and only after every image passed: on the pull
+  # request itself, or on the run the retry job below starts on its branch.
   gate:
     needs: [{needs}]
-    if: github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]'
+    if: >-
+      (github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]')
+      || (github.event_name == 'workflow_dispatch' && startsWith(github.ref_name, 'dependabot/'))
     runs-on: ubuntu-24.04
     permissions:
       contents: write       # merge Dependabot PRs
       pull-requests: write  # ...and label majors
       actions: write        # start the {default} build after merging
     steps:
-      - id: meta
-        uses: {METADATA}
+      - name: Which update
+        id: meta
+        env:
+          GH_TOKEN: ${{{{ github.token }}}}
+          BRANCH: ${{{{ github.head_ref || github.ref_name }}}}
+        run: |
+{find}
 
       # A merge made with GITHUB_TOKEN starts no push workflow, so the gate starts
       # the {default} build itself (dispatch is the documented exception).
       - name: Merge patch and minor updates, then build {default}
-        if: steps.meta.outputs.update-type == 'version-update:semver-patch' || steps.meta.outputs.update-type == 'version-update:semver-minor'
+        if: steps.meta.outputs.kind == 'patch' || steps.meta.outputs.kind == 'minor'
         env:
           GH_TOKEN: ${{{{ github.token }}}}
-          PR: ${{{{ github.event.pull_request.number }}}}
-          UPDATE: ${{{{ steps.meta.outputs.update-type }}}}
+          PR: ${{{{ steps.meta.outputs.pr }}}}
+          UPDATE: ${{{{ steps.meta.outputs.kind }}}}
         run: |
           set -eu
           # Merge with whichever method the repository allows, and retry while GitHub
@@ -371,14 +413,62 @@ jobs:
           echo "### Merged #$PR ($UPDATE) and started the {default} build" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Majors wait for you
-        if: steps.meta.outputs.update-type == 'version-update:semver-major'
+        if: steps.meta.outputs.kind == 'major'
         env:
           GH_TOKEN: ${{{{ github.token }}}}
-          PR: ${{{{ github.event.pull_request.number }}}}
+          PR: ${{{{ steps.meta.outputs.pr }}}}
         run: |
           gh label create {LABEL} --repo "$GITHUB_REPOSITORY" --color FBCA04 \\
             --description "A major update: merge it after a look" 2>/dev/null || true
           gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --add-label {LABEL}
+
+  # A patch or minor update that failed after being built on an older {default}
+  # gets one more try on the current one: Dependabot opens several at once, and
+  # the one merged a moment ago (a new base image, say) may be all this one
+  # lacked. The gate's token cannot start CI by pushing, so it merges {default} into
+  # the branch, then starts the run itself. A failure on the current {default} is
+  # the update's own, and stays for you.
+  retry:
+    needs: [{needs}]
+    if: failure() && github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write       # merge {default} into the update's branch
+      pull-requests: write
+      actions: write        # start CI on that branch
+    steps:
+      - name: Which update
+        id: meta
+        env:
+          GH_TOKEN: ${{{{ github.token }}}}
+          BRANCH: ${{{{ github.head_ref }}}}
+        run: |
+{find}
+
+      - name: Try again on the current {default}
+        if: steps.meta.outputs.kind == 'patch' || steps.meta.outputs.kind == 'minor'
+        env:
+          GH_TOKEN: ${{{{ github.token }}}}
+          PR: ${{{{ steps.meta.outputs.pr }}}}
+          BRANCH: ${{{{ github.head_ref }}}}
+          BASE: ${{{{ github.base_ref }}}}
+          BUILT_ON: ${{{{ github.event.pull_request.base.sha }}}}
+          HEAD_SHA: ${{{{ github.event.pull_request.head.sha }}}}
+        run: |
+          set -eu
+          now=$(gh api "repos/$GITHUB_REPOSITORY/branches/$BASE" --jq .commit.sha)
+          if [ "$now" = "$BUILT_ON" ]; then
+            echo "Built on the current $BASE: the failure is the update's own."; exit 0
+          fi
+          gh api -X PUT "repos/$GITHUB_REPOSITORY/pulls/$PR/update-branch" -f expected_head_sha="$HEAD_SHA"
+          for i in $(seq 1 30); do
+            head=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .head.sha)
+            [ "$head" != "$HEAD_SHA" ] && break
+            sleep 4
+          done
+          [ "$head" != "$HEAD_SHA" ] || {{ echo "::error::$BASE did not reach #$PR's branch"; exit 1; }}
+          gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref "$BRANCH"
+          echo "### #$PR was built on an older $BASE: merged $BASE into it and started CI again" >> "$GITHUB_STEP_SUMMARY"
 """
     return head + jobs + gate
 
@@ -471,7 +561,7 @@ def pr_body(p: Plan) -> str:
                       for i in p.images)
     notes = "\n".join(f"- {n}" for n in p.notes)
     update = ("" if p.kind != "argus" else f"""
-**New in version {VERSION}:** each job holds only the token it needs, so the jobs that build a pull request's code cannot merge or push to a branch; checkout leaves no token in `.git`; and Dependabot waits 7 days before offering a new release (security updates do not wait).
+**New in version {VERSION}:** a patch or minor update that failed after being built on an older default branch tries once more on the current one, so an update that only needed another (a new base image, say) merges without anyone pressing anything. Since version 3, each job holds only the token it needs, checkout leaves no token in `.git`, and Dependabot waits 7 days before offering a new release (security updates do not wait).
 """)
     return f"""Argus opened this from its Updates page.
 {update}
