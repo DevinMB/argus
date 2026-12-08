@@ -62,6 +62,7 @@ from argus.sniff import Sniffer
 from argus.uninstalls import COMMAND as UNINSTALL_COMMAND
 from argus.uninstalls import Uninstalls
 from argus.urgent import SECURITY, Urgent
+from argus.usage import Usage
 
 # While Argus updates itself, watchers expect silence this long from the request.
 WATCH_QUIET = 15 * 60
@@ -576,6 +577,44 @@ Admin = Annotated[Session, Depends(admin)]
 
 # Reachable without a session even when viewing needs one.
 OPEN_API = {"/api/session", "/api/setup", "/api/login"}
+# Reading the diary's entries: the route checks a session or the read token itself.
+USAGE_EVENTS = "/api/usage/events"
+
+
+class UsageEvent(BaseModel):
+    """What the UI tells the diary: a page looked at, an error shown, a note."""
+
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["page", "error", "note"]
+    page: str = Field("", max_length=200)
+    name: str = Field("", max_length=200)
+    ms: int | None = Field(None, ge=0, le=86_400_000)
+    detail: str = Field("", max_length=2000)
+
+
+class UsageEvents(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    events: list[UsageEvent] = Field(max_length=50)
+
+
+class UsageChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    on: bool
+    days: int = Field(21, ge=1, le=60)
+
+
+def error_detail(detail) -> str:
+    """An error answer's text for the diary. A validation error names the field
+    and the rule, never the value, which may be a password or a token."""
+    if isinstance(detail, str):
+        return detail[:500]
+    if isinstance(detail, dict) and isinstance(detail.get("why"), str):
+        return detail["why"][:500]
+    if isinstance(detail, list):
+        return "; ".join(
+            f"{'.'.join(str(x) for x in d.get('loc', []))}: {d.get('msg', '')}"
+            for d in detail if isinstance(d, dict))[:500]
+    return ""
 
 
 class GitHubSettings(BaseModel):
@@ -653,6 +692,7 @@ def create_app(runtime: Runtime | None = None, start_scheduler: bool = True,
         app.state.sniffer = Sniffer(rt.clock)
         app.state.behind = {}  # host -> when its companion first lagged this build
         app.state.selfupdate = SelfUpdate(settings, client, rt.clock)
+        app.state.usage = alerter.usage = Usage(rt.store.db, settings, rt.clock)
         app.state.registry = registry(rt, gh, alerter.prometheus_test_active)
         tasks = []
         if start_scheduler:
@@ -703,7 +743,8 @@ def create_app(runtime: Runtime | None = None, start_scheduler: bool = True,
         "require login to view" on, so do the reads. /metrics, /healthz and the
         timers' writes stay open."""
         path = request.url.path
-        if path.startswith("/api/") and path not in OPEN_API:
+        diary_read = path == USAGE_EVENTS and request.method == "GET"
+        if path.startswith("/api/") and path not in OPEN_API and not diary_read:
             s = session_of(request)
             write = request.method not in ("GET", "HEAD")
             # Writes are checked here, before the body is even parsed, so a
@@ -715,6 +756,31 @@ def create_app(runtime: Runtime | None = None, start_scheduler: bool = True,
                     request.headers.get("x-csrf-token", "").encode(), s.csrf.encode()):
                 return deny(403, "missing or wrong CSRF token; reload the page")
         return await call_next(request)
+
+    @app.middleware("http")
+    async def diary(request: Request, call_next):
+        """While the usage diary is on, each change the owner makes: the route,
+        its answer and how long it took. Never the body."""
+        path = request.url.path
+        usage = getattr(request.app.state, "usage", None)
+        if (request.method in ("GET", "HEAD") or not path.startswith("/api/")
+                or path.startswith("/api/usage") or usage is None or not usage.on()):
+            return await call_next(request)
+        started = time.monotonic()
+        response = await call_next(request)
+        detail = ""
+        if response.status_code >= 400:
+            body = b"".join([chunk async for chunk in response.body_iterator])
+            with contextlib.suppress(ValueError, AttributeError):
+                detail = error_detail(json.loads(body).get("detail"))
+            response = Response(body, response.status_code, headers=dict(response.headers))
+        route = request.scope.get("route")
+        usage.record("action", page=request.headers.get("x-argus-page", ""),
+                     name=f"{request.method} {getattr(route, 'path', path)}",
+                     outcome=str(response.status_code),
+                     ms=int((time.monotonic() - started) * 1000), detail=detail,
+                     signed_in=session_of(request) is not None)
+        return response
 
     def signed_in(request: Request, response: Response, token: str) -> dict:
         response.set_cookie(COOKIE, token, max_age=SESSION_DAYS * 86400, path="/",
@@ -775,6 +841,45 @@ def create_app(runtime: Runtime | None = None, start_scheduler: bool = True,
     async def access(body: Access, request: Request, _: Admin) -> dict:
         request.app.state.settings.set("access.view_requires_login", body.view_requires_login)
         return session_view(request, session_of(request))
+
+    # --- the usage diary (decision 26) ---
+
+    @app.get("/api/usage")
+    async def usage_view(request: Request, _: Admin) -> dict:
+        return request.app.state.usage.view()
+
+    @app.put("/api/usage")
+    async def usage_change(body: UsageChange, request: Request, _: Admin) -> dict:
+        usage = request.app.state.usage
+        if body.on:
+            usage.start(body.days)
+        else:
+            usage.stop()
+        return usage.view()
+
+    @app.delete("/api/usage")
+    async def usage_forget(request: Request, _: Admin) -> dict:
+        request.app.state.usage.forget()
+        return request.app.state.usage.view()
+
+    @app.post("/api/usage/token")
+    async def usage_token(request: Request, _: Admin) -> dict:
+        return {"token": request.app.state.usage.new_token()}
+
+    @app.get(USAGE_EVENTS)
+    async def usage_entries(request: Request, since: float = 0, limit: int = 5000) -> dict:
+        usage = request.app.state.usage
+        if session_of(request) is None and not usage.token_ok(
+                request.headers.get("authorization", "")):
+            raise HTTPException(401, "sign in, or send the diary's read token")
+        return {**usage.view(), "entries": usage.entries(since, limit)}
+
+    @app.post(USAGE_EVENTS, status_code=204)
+    async def usage_add(body: UsageEvents, request: Request, _: Admin) -> Response:
+        for e in body.events:
+            request.app.state.usage.record(e.kind, page=e.page, name=e.name, ms=e.ms,
+                                           detail=e.detail)
+        return Response(status_code=204)
 
     @app.get("/api/alerts")
     async def alerts(request: Request, _: Admin) -> dict:

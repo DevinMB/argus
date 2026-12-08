@@ -14,6 +14,8 @@ export async function send(method, path, body, csrf) {
   const r = await fetch(path, {
     method,
     headers: { Accept: "application/json", "Content-Type": "application/json",
+               // The page a change was made from, for the usage diary when it is on.
+               "X-Argus-Page": (window.location.hash || "#/").slice(0, 200),
                ...(csrf ? { "X-CSRF-Token": csrf } : {}) },
     body: body === undefined ? undefined : JSON.stringify(body),
   });

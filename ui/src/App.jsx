@@ -20,6 +20,8 @@ import Jobs from "./components/Jobs.jsx";
 import Meter from "./components/Meter.jsx";
 import Ring from "./components/Ring.jsx";
 import Updates from "./components/Updates.jsx";
+import { NoteButton } from "./components/Diary.jsx";
+import { setDiary, watchErrors, watchPages } from "./diary.js";
 import { acrossSites, ago, agoText, byStatus, duplicates, filterChecks, groupChecks, headline, lifecycle, siteName, siteNote, summarize } from "./lib.js";
 
 const GROUP_BY = [["host", "By host"], ["group", "Your groups"]];
@@ -87,6 +89,21 @@ export default function App() {
   useEffect(() => { if (data && !loadedBuild) setLoadedBuild(data.info.commit); }, [data, loadedBuild]);
   const updatedUnder = loadedBuild && data && data.info.commit !== loadedBuild;
   const [session, setSession] = useSession();
+  // The usage diary (decision 26): only while the owner has it on and is signed in.
+  const [diaryOn, setDiaryOn] = useState(false);
+  useEffect(() => {
+    if (!session?.signed_in) { setDiaryOn(false); return undefined; }
+    const look = () => send("GET", "/api/usage").then((v) => setDiaryOn(v.on), () => {});
+    look();
+    const t = setInterval(look, 5 * 60_000);
+    return () => clearInterval(t);
+  }, [session?.signed_in]);
+  useEffect(() => { setDiary(diaryOn && session?.signed_in, session?.csrf); }, [diaryOn, session?.signed_in, session?.csrf]);
+  useEffect(() => {
+    const stopPages = watchPages();
+    const stopErrors = watchErrors();
+    return () => { stopPages(); stopErrors(); };
+  }, []);
   const [selected, select] = useSelected();
   const [view, focus] = useView();
   // Name the browser tab after what it shows, so several Argus tabs tell apart.
@@ -257,7 +274,7 @@ export default function App() {
       {!locked && session?.signed_in && view === "deploy" && <DeploySetup session={session} data={data} reload={reload} />}
       {!locked && settingsView && session?.signed_in && view === "config" && <ConfigPage session={session} />}
       {!locked && settingsView && session?.signed_in && view === "account" && (
-        <Account session={session} onSession={setSession} />
+        <Account session={session} onSession={setSession} onDiary={setDiaryOn} />
       )}
 
       {!locked && !settingsView && !data && !error && <p className="muted pad">Loading…</p>}
@@ -422,6 +439,7 @@ export default function App() {
                                 onChanged={reload} onClose={() => select(null)}
                                 onEdit={editable ? (c) => { select(null); setSaved(null); setEditing(c); } : undefined}
                                 onRemove={removeCheck} />}
+      {diaryOn && session?.signed_in && <NoteButton />}
     </div>
   );
 }

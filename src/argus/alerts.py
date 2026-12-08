@@ -165,6 +165,7 @@ class Alerter:
         self.patching = None  # and so do failed or skipped patch runs
         self.gh = None  # the GitHub poller: an app's critical fix that waits for the owner
         self.urgent = None  # argus.urgent: which CVEs are being exploited
+        self.usage = None  # argus.usage: the owner's diary, when it is on
 
     # --- settings, as the UI sees them ---
 
@@ -405,7 +406,8 @@ class Alerter:
             else:
                 text = f"✅ {len(told)} resolved\n" + "\n".join(
                     f"• {r['title']} (for {_ago(now - r['since'])})" for r in told)
-            await self._send(channel, text + self._link())
+            if await self._send(channel, text + self._link()):
+                self._diary(told, "resolved")
         if now < self._retry_at:
             return
 
@@ -429,9 +431,17 @@ class Alerter:
                     f"• {r['title']}: {r['detail']}" for r in batch) + self._link()
             if not await self._send(channel, text):
                 return
+            self._diary(batch, "sent" if first else "reminded")
             with self.db:
                 self.db.executemany("UPDATE alerts SET notified = 1, last_sent = ? WHERE key = ?",
                                     [(now, r["key"]) for r in batch])
+
+    def _diary(self, rows: list, outcome: str) -> None:
+        if self.usage is not None:
+            now = self.clock()
+            for r in rows:
+                self.usage.record("alert", name=r["title"], outcome=outcome,
+                                  ms=int((now - r["since"]) * 1000), detail=r["key"])
 
     async def test(self) -> str | None:
         """Send a test through the saved channel. Returns the error, or None."""
