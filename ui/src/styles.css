@@ -1073,3 +1073,8 @@ a.tag-link:hover { filter: brightness(1.25); text-decoration: underline; }
 }
 .last-seen { margin: 12px 0 4px; padding: 10px 14px; border: 1px solid var(--line-strong); border-radius: 10px; color: var(--muted); }
 .pipe-behind p { margin: 0; }
+
+/* The usage diary's Note button: out of the way, on every page. */
+.diary-note { position: fixed; right: 16px; bottom: 16px; z-index: 15; }
+.diary-note .panel { width: min(360px, calc(100vw - 32px)); box-shadow: 0 8px 24px rgb(0 0 0 / 0.35); }
+.diary-note textarea { width: 100%; resize: vertical; font: inherit; }

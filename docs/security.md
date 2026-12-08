@@ -15,6 +15,7 @@ Argus can change your hosts: it patches them and deploys to them. This page says
 - Every change needs the session's CSRF token; the session cookie is HttpOnly and SameSite=Strict. Failed sign-ins are limited per address and overall; an address that signed in within the last 14 days is spared the overall limit, so guesses from elsewhere cannot lock you out.
 - A Content-Security-Policy allows only Argus's own scripts and styles, and no framing.
 - Exporting every secret (Back up Argus) asks for the password again.
+- The usage diary is off by default. While on, it keeps routes, answers and timings, never a request body; a validation error is kept as the field and the rule, never the value. Its read token is stored as a hash, reads the diary and nothing else, and cannot write to it.
 
 ## Argus's own code
 

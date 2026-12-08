@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { send } from "../api.js";
 import { companionsSummary } from "../lib.js";
+import { UsageDiary } from "./Diary.jsx";
 
 // Argus's own backup: an encrypted export, and restoring one.
 function Backup({ session }) {
@@ -174,7 +175,7 @@ function ArgusVersion({ session }) {
   );
 }
 
-export default function Account({ session, onSession }) {
+export default function Account({ session, onSession, onDiary }) {
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
   const [msg, setMsg] = useState(null);
@@ -244,6 +245,8 @@ export default function Account({ session, onSession }) {
       </form>
 
       <Backup session={session} />
+
+      <UsageDiary session={session} onChange={onDiary} />
 
       {msg && <p className="form-ok" role="status">{msg}</p>}
       {error && <p className="form-error" role="alert">{error}</p>}

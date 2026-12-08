@@ -95,6 +95,10 @@ From then on, each host deploys its stacks when they change in git: pull, start,
 - **Adopting one stack** from a host's **Deploys** tab works the same as Move in, with a preview first.
 - Without GitHub, `ARGUS_DEPLOY_DIR` points Argus at a folder with the same layout.
 
+## Usage diary
+
+**Settings, Account, Usage diary** keeps a record of how you use Argus for a few weeks (21 days by default): the pages you open and for how long, the changes you make and how they went, every error Argus shows you, the alerts it sends, and the notes you leave with the **Note** button that appears at the bottom right of every page. It never keeps what you type into a form. Use it to find what is slow or confusing, or hand its read token to someone helping you, who can then read the diary and nothing else. It turns itself off when its days are up and deletes itself 30 days later; **Delete entries** does so at once.
+
 ## Back up Argus
 
 **Settings, Account, Back up Argus** exports one encrypted file with everything a new install needs: settings, secrets, hosts and Argus's certificate. Keep it off the machine Argus runs on. **Restore from an export** on a fresh install carries on where the old one stopped. The home page reminds you until there is a backup.
