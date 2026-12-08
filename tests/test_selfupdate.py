@@ -76,3 +76,21 @@ def test_a_released_argus_follows_releases_of_its_own_major(monkeypatch, tmp_pat
     asyncio.run(su.check())
     v = su.view([])
     assert (v["behind"], v["up_to_date"], v["changes"]) == (0, True, [])
+
+
+def test_a_pull_that_finds_the_old_release_does_not_say_up_to_date(monkeypatch, tmp_path):
+    monkeypatch.setenv("ARGUS_VERSION", "1.7.6")
+    s = Settings(sqlite3.connect(":memory:"), load_key(tmp_path / "k"))
+    su = selfupdate.SelfUpdate(s, httpx.AsyncClient(), lambda: 1.0)
+    su.latest = "1.7.7"
+    req = su.request("argus", {"image": "ghcr.io/devinmb/argus:1", "project": "argus"})
+    su.result("argus", {"id": req["id"], "state": "ok", "summary": "already up to date"})
+    st = su.state()
+    assert st["state"] == "failed"
+    assert st["summary"].startswith("ghcr.io/devinmb/argus:1 is still 1.7.6")
+
+    # Once the image has the release, a pull with nothing new is up to date.
+    monkeypatch.setenv("ARGUS_VERSION", "1.7.7")
+    req = su.request("argus", {"image": "ghcr.io/devinmb/argus:1", "project": "argus"})
+    su.result("argus", {"id": req["id"], "state": "ok", "summary": "already up to date"})
+    assert (su.state()["state"], su.state()["summary"]) == ("ok", "already up to date")
