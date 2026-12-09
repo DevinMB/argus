@@ -17,7 +17,7 @@ Inst openssl [3.5.1-1] (3.5.4-1 Debian-Security:13/stable-security [amd64])`
 		t.Fatalf("got %v", got)
 	}
 	n, z := 12, 1
-	if s := summarize("security", &Updates{Pending: &n}, &Updates{Pending: &z}); s != "security updates: 11 package(s) updated, 1 still pending" {
+	if s := summarize("security", &Updates{Pending: &n}, &Updates{Pending: &z}, ""); s != "security updates: 11 package(s) updated, 1 still pending" {
 		t.Fatal(s)
 	}
 	if got := missing([]string{"web/healthy", "db/", "job/"}, []string{"web/starting", "db/"}); !reflect.DeepEqual(got, []string{"web", "job"}) {
@@ -181,7 +181,7 @@ func TestAnUrgentRunInstallsOnlyItsOwnPendingSecurityPackages(t *testing.T) {
 		t.Fatal("no list of its own: nothing to install")
 	}
 	n, z := 5, 3
-	if s := summarize("urgent", &Updates{Pending: &n}, &Updates{Pending: &z}); s != "urgent security fixes: 2 package(s) updated, 3 still pending" {
+	if s := summarize("urgent", &Updates{Pending: &n}, &Updates{Pending: &z}, ""); s != "urgent security fixes: 2 package(s) updated, 3 still pending" {
 		t.Fatal(s)
 	}
 	// Nothing of the grant is pending here any more: no command runs at all.
@@ -245,5 +245,25 @@ Conf curl (8.5.0-2ubuntu10.7 Ubuntu:24.04/noble-updates [amd64])`
 	}
 	if out, _, _ := c.aptSim("dist-upgrade"); out != "ok" || !reflect.DeepEqual(asked, []string{"nsenter", "apt-get"}) {
 		t.Fatalf("out %q asked %v", out, asked)
+	}
+}
+
+// The pending count missed what the run's own index refresh brought (Alpine
+// 3.24 to 3.25), so the run's output counts too.
+func TestTheSummaryCountsWhatThePackageManagerInstalled(t *testing.T) {
+	zero := 0
+	apk := "Preupgrading:\n(1/2) Upgrading libapk (3.0.9-r0 -> 3.0.11-r0)\n(2/2) Upgrading apk-tools (3.0.9-r0 -> 3.0.11-r0)\n" +
+		"( 1/44) Upgrading alpine-baselayout-data (3.7.2-r1 -> 3.8.0-r0)\n  Installing file to etc/group.apk-new\n" +
+		"(44/44) Upgrading libpq (18.7-r0 -> 19.0-r1)\nExecuting busybox-1.38.0-r9.trigger\n"
+	if s := summarize("full", &Updates{Pending: &zero}, &Updates{Pending: &zero}, apk); s != "all updates: 4 package(s) updated, 0 still pending" {
+		t.Fatal(s)
+	}
+	apt := "Unpacking curl (8.14.1-3) over (8.14.1-2) ...\nSetting up curl (8.14.1-3) ...\nSetting up openssl (3.5.4-1) ...\n"
+	if s := summarize("security", nil, nil, apt); s != "security updates: 2 package(s) updated" {
+		t.Fatal(s)
+	}
+	dnf := "Running transaction\n  Upgrading        : curl-8.9.1-2.el9.x86_64     1/4\n  Cleanup          : curl-8.9.1-1.el9.x86_64     3/4\n"
+	if n := installed(dnf); n != 1 {
+		t.Fatalf("dnf: %d", n)
 	}
 }
