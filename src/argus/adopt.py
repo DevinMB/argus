@@ -90,6 +90,9 @@ class Adoption:
     def request(self, host: str, project: str) -> None:
         pending = set(self.settings.get(REQUEST + host) or [])
         self.settings.set(REQUEST + host, sorted(pending | {project}))
+        # Read again means the files as they are now: the last read is dropped, so
+        # the page waits for the new one instead of showing the old one as fresh.
+        self.collected.pop((host, project), None)
 
     def forget(self, host: str) -> None:
         """A removed host's pending reads and the files it sent go with it."""
