@@ -316,3 +316,17 @@ def test_a_repo_that_names_a_host_differently_is_matched_up(env):
     assert fake.commits[-1][1] == {"hosts/gone": None}
     assert c.post("/api/deploys/hosts", headers=csrf,
                   json={"old": "x", "new": "nobody"}).status_code == 404
+
+
+def test_read_again_waits_for_the_new_files(env):
+    """A second read must not show the first read's files as if they were new:
+    the owner fixed the stack on the host and pressed Read again."""
+    c, csrf, tok, fake = env
+    report(c, tok)
+    c.post("/api/adopt/nas/media/read", headers=csrf)
+    report(c, tok, collected=collected())
+    assert c.get("/api/adopt/nas/media", headers=csrf).json()["state"] == "ready"
+    again = c.post("/api/adopt/nas/media/read", headers=csrf).json()
+    assert again["state"] == "collecting"
+    report(c, tok, collected=collected())
+    assert c.get("/api/adopt/nas/media", headers=csrf).json()["state"] == "ready"
