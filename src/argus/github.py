@@ -471,6 +471,15 @@ def _placed(add, placed: list[dict], main: dict | None, built: str, now: float,
             f"Deploy failed on {', '.join(bad)}" + (f": {reason}" if reason else ""),
             link=f"#/hosts?host={quote(first)}&tab=deploys")
         return False
+    # A stack still running from a folder Argus did not deploy (started by hand,
+    # say) is held until the owner links it, so nothing is deploying there.
+    held = [h for h, st in hosts if st == "link"]
+    if held:
+        add("deployed", "waiting",
+            f"Waits for you: on {', '.join(held)} the stack runs from its own folder, so Argus"
+            f" does not deploy sha-{sha} there. Press Link on the host's Deploys tab.",
+            link=f"#/hosts?host={quote(held[0])}&tab=deploys")
+        return False
     if waiting:
         add("deployed", "running", f"Deploying sha-{sha} on {', '.join(waiting)}")
         return False

@@ -108,6 +108,13 @@ def test_track_from_companions():
     steps = {s["key"]: s for s in track(state, None, {}, NOW, "ann/stacks", "", new)}
     assert steps["bumped"]["status"] == "done"
     assert steps["deployed"]["detail"] == "Deploying sha-bbbbbbb on nas"
+    # Held because it runs from a folder Argus did not deploy: it waits for the
+    # owner, it is not deploying.
+    new[0]["status"] = {"nas": "link"}
+    steps = {s["key"]: s for s in track(state, None, {}, NOW, "ann/stacks", "", new)}
+    assert steps["deployed"]["status"] == "waiting"
+    assert steps["deployed"]["detail"].startswith("Waits for you: on nas the stack runs")
+    assert steps["deployed"]["link"] == "#/hosts?host=nas&tab=deploys"
     new[0]["status"] = {"nas": "rolled_back"}
     steps = {s["key"]: s for s in track(state, None, {}, NOW, "ann/stacks", "", new)}
     assert steps["deployed"]["status"] == "failed"
