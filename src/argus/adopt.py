@@ -144,7 +144,11 @@ class Adoption:
             differs = sorted(n for n, t in files.items() if in_git.get(n) not in (None, t))
             if outside:
                 blockers.append(self._outside(d, roots))
-            if refused:
+            # The companion judged the files running now. When git's differ, git's
+            # deploy, and the deploy itself is judged by the same policy (refused
+            # safely, with the reason, if it must be): the running files' refusal
+            # says nothing about what Link would run.
+            if refused and not differs:
                 blockers.append(refused)
             return {"state": "ready", "mode": "link", "path": path, "dir": d, "files": files,
                     "differs": differs, "secrets": sorted(env), "unreadable_env_lines": len(bad),

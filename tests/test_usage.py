@@ -58,6 +58,7 @@ def test_it_keeps_pages_actions_errors_and_notes_but_never_a_body(client, caplog
     assert kinds == ["page", "note", "action", "action"]
     act = entries[2]
     assert act["name"] == "POST /api/password" and act["page"] == "#/account"
+    assert client.get("/api/usage/events").json()["total"] == 4
     assert act["outcome"] == str(r.status_code) and act["detail"]
     text = repr(entries)
     for secret in ("wrong password here", "a secret new one", "hunter2-tiny"):

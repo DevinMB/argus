@@ -229,6 +229,29 @@ def test_a_stack_already_running_from_its_old_folder_waits_to_be_linked(env):
     assert "PASS='x'" in st["env"]
 
 
+def test_linking_judges_gits_version_not_the_running_one(env):
+    """The running files would be refused (host networking), but git's version,
+    which is what Link deploys, has the line removed: Link is not blocked, and
+    the deploy is judged by the policy when it runs. When they match, the
+    running files' refusal still blocks."""
+    c, csrf, tok, fake = env
+    running = [{"name": "old-old-1", "state": "running", "project": "old",
+                "working_dir": "/opt/homelab-stacks/sites/nas/old",
+                "config_files": ["/opt/homelab-stacks/sites/nas/old/compose.yml"]}]
+    report(c, tok, containers=running)
+    c.post("/api/adopt/nas/old/read", headers=csrf)
+    old_text = fake.files["sites/nas/old/compose.yml"] + "    network_mode: host\n"
+    for text, blocked in ((old_text, False), (fake.files["sites/nas/old/compose.yml"], True)):
+        report(c, tok, containers=running, collected=[{
+            "project": "old", "dir": "/opt/homelab-stacks/sites/nas/old", "env": "",
+            "policy": ["tunnel: network of the host"],
+            "files": {"compose.yml": base64.b64encode(text.encode()).decode()}}])
+        pv = c.get("/api/adopt/nas/old", headers=csrf).json()
+        assert pv["mode"] == "link"
+        assert bool(pv["blockers"]) is blocked, pv
+        assert (pv["differs"] == ["compose.yml"]) is not blocked
+
+
 def test_project_names_follow_compose():
     from argus.deploys import project_name
     assert project_name("sites/home/My_App", {"compose.yml": b"services: {}"}) == "my_app"

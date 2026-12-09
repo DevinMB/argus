@@ -776,8 +776,11 @@ def create_app(runtime: Runtime | None = None, start_scheduler: bool = True,
             response = Response(body, response.status_code, headers=dict(response.headers))
         route = request.scope.get("route")
         usage.record("action", page=request.headers.get("x-argus-page", ""),
-                     name=f"{request.method} {getattr(route, 'path', path)}",
-                     outcome=str(response.status_code),
+                     # The path itself, so a diary says which repo or host: API paths
+                     # carry names and ids, never secrets.
+                     name=f"{request.method} {path}",
+                     outcome=str(response.status_code) if route is not None else
+                     f"{response.status_code} (no such route)",
                      ms=int((time.monotonic() - started) * 1000), detail=detail,
                      signed_in=session_of(request) is not None)
         return response
@@ -872,7 +875,8 @@ def create_app(runtime: Runtime | None = None, start_scheduler: bool = True,
         if session_of(request) is None and not usage.token_ok(
                 request.headers.get("authorization", "")):
             raise HTTPException(401, "sign in, or send the diary's read token")
-        return {**usage.view(), "entries": usage.entries(since, limit)}
+        v = usage.view()
+        return {**v, "total": v["entries"], "entries": usage.entries(since, limit)}
 
     @app.post(USAGE_EVENTS, status_code=204)
     async def usage_add(body: UsageEvents, request: Request, _: Admin) -> Response:

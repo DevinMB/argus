@@ -253,7 +253,7 @@ func (p *Patcher) Start(g *PatchGrant) {
 	}
 	after := p.collector.pendingUpdates()
 	p.collector.SetUpdates(after)
-	s.Summary = summarize(g.Level, before, after)
+	s.Summary = summarize(g.Level, before, after, s.Log)
 
 	if gone := p.waitHealthy(s.Before); len(gone) > 0 {
 		fail(s.Summary + "; not running again after it: " + strings.Join(gone, ", "))
@@ -449,14 +449,32 @@ func securityPackages(aptSim string) []string {
 	return out
 }
 
-func summarize(level string, before, after *Updates) string {
+// installedLines are the lines a package manager prints once per package it
+// installs or upgrades: apk "( 3/44) Upgrading musl", apt "Setting up curl",
+// dnf "  Upgrading        : curl-8.9.1".
+var installedLines = regexp.MustCompile(`(?m)^(?:\(\s*\d+/\d+\) (?:Upgrading|Installing) |Setting up |\s+(?:Upgrading|Installing)\s+: )`)
+
+// installed counts the packages a run's output says went in.
+func installed(log string) int {
+	return len(installedLines.FindAllStringIndex(log, -1))
+}
+
+// summarize says what a run did. The count is the larger of what the package
+// manager printed and how far the pending count fell: the pending count is read
+// before the run refreshes its package index, so it misses whatever the refresh
+// brings (Alpine 3.24 to 3.25: 44 packages went in, "0 updated" was reported).
+func summarize(level string, before, after *Updates, log string) string {
 	what := map[string]string{"full": "all updates", "security": "security updates",
 		"urgent": "urgent security fixes"}[level]
+	n := installed(log)
 	if before == nil || after == nil || before.Pending == nil || after.Pending == nil {
+		if n > 0 {
+			return fmt.Sprintf("%s: %d package(s) updated", what, n)
+		}
 		return what + " installed"
 	}
-	n := *before.Pending - *after.Pending
-	return fmt.Sprintf("%s: %d package(s) updated, %d still pending", what, max(n, 0), *after.Pending)
+	n = max(n, *before.Pending-*after.Pending)
+	return fmt.Sprintf("%s: %d package(s) updated, %d still pending", what, n, *after.Pending)
 }
 
 // zfsRoot is the dataset mounted at /, or "" when / is not ZFS.
