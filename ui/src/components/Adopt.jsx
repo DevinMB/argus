@@ -1,22 +1,40 @@
 import { useEffect, useState } from "react";
 import { send } from "../api.js";
+import { agoText } from "../lib.js";
 
 // "Deploy from git" for a stack that already runs on a host: a preview of what
 // goes where, anything blocking it with its fix, then one button.
 export default function Adopt({ host, project, session, onDone, onCancel }) {
   const [pv, setPv] = useState(null);
   const [error, setError] = useState(null);
+  const [reading, setReading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
+  const [now, setNow] = useState(() => Date.now() / 1000);
   const base = `/api/adopt/${encodeURIComponent(host)}/${encodeURIComponent(project.project)}`;
 
-  const read = () => send("POST", `${base}/read`, {}, session.csrf).then(setPv, (e) => setError(e.message));
+  const read = () => {
+    setReading(true);
+    setError(null);
+    setPv(null);
+    send("POST", `${base}/read`, {}, session.csrf)
+      .then((next) => { setPv(next); setNow(Date.now() / 1000); }, (e) => setError(e.message))
+      .finally(() => setReading(false));
+  };
   useEffect(() => { read(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (pv?.state !== "collecting") return undefined;
-    const t = setTimeout(() => send("GET", base).then(setPv, (e) => setError(e.message)), 2500);
+    const t = setTimeout(() => send("GET", base).then(
+      (next) => { setPv(next); setNow(Date.now() / 1000); },
+      (e) => setError(e.message),
+    ), 2500);
     return () => clearTimeout(t);
   }, [pv, base]);
+  useEffect(() => {
+    if (!pv?.at) return undefined;
+    const t = setInterval(() => setNow(Date.now() / 1000), 5000);
+    return () => clearInterval(t);
+  }, [pv?.at]);
 
   const adopt = async () => {
     setBusy(true);
@@ -42,7 +60,9 @@ export default function Adopt({ host, project, session, onDone, onCancel }) {
         </>
       ) : (
         <>
-          {(!pv || pv.state === "collecting") && !error && <p className="muted small">Reading its files on {host}…</p>}
+          {(reading || !pv || pv.state === "collecting") && !error && (
+            <p className="muted small" role="status">Asking {host} for its files…</p>
+          )}
           {pv?.state === "error" && <p className="form-error">Could not read it: {pv.error}</p>}
           {pv?.state === "ready" && (
             <>
@@ -89,8 +109,13 @@ export default function Adopt({ host, project, session, onDone, onCancel }) {
                 {busy ? "Working…" : pv.mode === "link" ? "Link" : "Adopt"}
               </button>
             )}
-            {(pv?.state === "ready" || pv?.state === "error") && <button className="btn" onClick={read}>Read again</button>}
+            {(pv?.state === "ready" || pv?.state === "error") && (
+              <button className="btn" disabled={reading || busy} onClick={read}>Read again</button>
+            )}
             <button className="btn" onClick={onCancel}>Cancel</button>
+            {pv?.at && (pv.state === "ready" || pv.state === "error") && (
+              <span className="muted small" role="status">Read {agoText(Math.max(0, now - pv.at))}.</span>
+            )}
           </div>
         </>
       )}

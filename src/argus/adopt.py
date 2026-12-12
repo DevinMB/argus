@@ -130,7 +130,7 @@ class Adoption:
             return {"state": "collecting" if project in self.to_collect(name) else "none",
                     "path": path}
         if got.get("error"):
-            return {"state": "error", "error": got["error"], "path": path}
+            return {"state": "error", "error": got["error"], "path": path, "at": got["at"]}
         files = {n: base64.b64decode(b).decode(errors="replace")
                  for n, b in (got.get("files") or {}).items()}
         env, bad = parse_env(got.get("env") or "")
@@ -155,7 +155,7 @@ class Adoption:
                 blockers.append(refused)
             return {"state": "ready", "mode": "link", "path": path, "dir": d, "files": files,
                     "differs": differs, "secrets": sorted(env), "unreadable_env_lines": len(bad),
-                    "blockers": [{"text": t, "href": h} for t, h in blockers]}
+                    "blockers": [{"text": t, "href": h} for t, h in blockers], "at": got["at"]}
         repo = self.settings.get(REPO)
         src = self.deploys.source()
         if not repo or not isinstance(src, GitHubSource):
@@ -178,7 +178,7 @@ class Adoption:
             blockers.append((f"{path} already exists in the deploy repo.", None))
         return {"state": "ready", "mode": "adopt", "path": path, "dir": d, "files": files,
                 "secrets": sorted(env), "unreadable_env_lines": len(bad),
-                "blockers": [{"text": t, "href": h} for t, h in blockers]}
+                "blockers": [{"text": t, "href": h} for t, h in blockers], "at": got["at"]}
 
     @staticmethod
     def _refused(host: str, refused: list[str]) -> tuple[str, None] | None:
