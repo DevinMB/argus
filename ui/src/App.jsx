@@ -86,8 +86,11 @@ export default function App() {
   // The build this page was loaded with: when Argus updates under an open page,
   // say so, or the old page keeps showing.
   const [loadedBuild, setLoadedBuild] = useState(null);
+  const [updatingArgus, setUpdatingArgus] = useState(false);
   useEffect(() => { if (data && !loadedBuild) setLoadedBuild(data.info.commit); }, [data, loadedBuild]);
   const updatedUnder = loadedBuild && data && data.info.commit !== loadedBuild;
+  const argusUpdating = updatingArgus || ["waiting", "running"].includes(data?.version?.update?.state);
+  useEffect(() => { if (argusUpdating && updatedUnder) window.location.reload(); }, [argusUpdating, updatedUnder]);
   const [session, setSession] = useSession();
   // The usage diary (decision 26): only while the owner has it on and is signed in.
   const [diaryOn, setDiaryOn] = useState(false);
@@ -217,7 +220,7 @@ export default function App() {
           </a>
         </nav>
         <div className="top-meta">
-          {(error || stalled) && <span className="top-warn">{error ? "Cannot reach Argus" : "Checks have stalled"}</span>}
+          {(error || stalled) && <span className="top-warn">{error ? (argusUpdating ? "Argus is restarting…" : "Cannot reach Argus") : "Checks have stalled"}</span>}
           {notUpdated && !stalled && <span className="top-warn">Not updated for {agoText(behindBy).replace(/ ago$/, "")}</span>}
           {fetchedAt && !error && <span className="hide-sm">Updated {agoText((Date.now() - fetchedAt) / 1000)}</span>}
           {data && (
@@ -241,7 +244,9 @@ export default function App() {
           <button className="btn btn-small btn-primary" onClick={() => window.location.reload()}>Reload</button>
         </p>
       )}
-      {error && data && <p className="banner banner-error">Showing the last good data: {error}</p>}
+      {error && data && (argusUpdating
+        ? <p className="banner banner-info" role="status">Argus is restarting; this page reloads when it is back.</p>
+        : <p className="banner banner-error">Showing the last good data: {error}</p>)}
       {session?.signed_in && data?.start && !data.start.exported_at && data.start.done >= 2 && (
         <p className="banner banner-warn">
           Argus's own settings are not backed up yet: its secrets and hosts live only in its data volume.{" "}
@@ -274,7 +279,7 @@ export default function App() {
       {!locked && session?.signed_in && view === "deploy" && <DeploySetup session={session} data={data} reload={reload} />}
       {!locked && settingsView && session?.signed_in && view === "config" && <ConfigPage session={session} />}
       {!locked && settingsView && session?.signed_in && view === "account" && (
-        <Account session={session} onSession={setSession} onDiary={setDiaryOn} />
+        <Account session={session} onSession={setSession} onDiary={setDiaryOn} onUpdating={setUpdatingArgus} />
       )}
 
       {!locked && !settingsView && !data && !error && <p className="muted pad">Loading…</p>}
