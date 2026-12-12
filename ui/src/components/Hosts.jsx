@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { send } from "../api.js";
 import Adopt from "./Adopt.jsx";
 import UrgentRule from "./UrgentRule.jsx";
-import { advisoryUrl, agoText, attention, backupLabel, bytes, containerTrouble, cvss, diskTone, guestHostName, hostSentence, hostStatus, hostTone, lastSeenOnly, guestTone, updatesWaiting, pickedByDefault, attentionTab, hostSub, hostTree, guestsNet, installHelp, patchLabel, sortContainers } from "../lib.js";
+import { advisoryUrl, agoText, attention, backupLabel, bytes, containerTrouble, cvss, diskTone, guestHostName, hostSentence, hostStatus, hostTone, lastSeenOnly, guestTone, updatesWaiting, pickedByDefault, attentionTab, hostSub, hostTree, guestsNet, installHelp, patchLabel, patchNowBlocker, sortContainers } from "../lib.js";
 
 const FIRST_CONTAINERS = 8;
 const FIRST_IDS = 6; // advisory and CVE ids shown per update before "and N more"
@@ -570,7 +570,9 @@ function Patching({ host, session, refs, backups, reload }) {
   const pt = host.patching;
   if (!pt) return null;
   const last = pt.runs[0];
+  const blocker = patchNowBlocker(pt);
   const now = async () => {
+    setError(null);
     try {
       await send("POST", `/api/patching/${host.name}/now`, {}, session.csrf);
       reload();
@@ -627,7 +629,15 @@ function Patching({ host, session, refs, backups, reload }) {
           <button className={`btn btn-small${pt.plan.enabled || pt.plan.elsewhere ? "" : " btn-primary"}`} onClick={() => setEditing(true)}>
             {pt.plan.enabled || pt.plan.elsewhere ? "Change how it is patched" : "Choose a window"}</button>
           {!pt.plan.elsewhere && (
-            <button className="btn btn-small" onClick={now} disabled={pt.requested || last?.result === "running"}>Patch now</button>
+            <button className="btn btn-small" onClick={now}
+                    disabled={pt.requested || last?.result === "running" || Boolean(blocker)}
+                    title={blocker ?? undefined}>Patch now</button>
+          )}
+          {!pt.plan.elsewhere && blocker && (
+            <span className="muted small">
+              Cannot patch now ({blocker}):{" "}
+              <button className="link-button" onClick={() => setEditing(true)}>link a backup or say it needs none</button>.
+            </span>
           )}
         </div>
       )}
