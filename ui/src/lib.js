@@ -771,3 +771,21 @@ export function companionsSummary(rows) {
   }
   return { ok: false, behind, line: `${n - behind.length} of ${n} up to date. Each updates itself a few minutes after Argus does.` };
 }
+
+// The eye in the ring. How far the iris can travel from the centre, in the
+// ring's 200-unit drawing: further sideways than up and down, as in an almond.
+export const GAZE_REACH = { x: 17, y: 7 };
+
+// Where the iris sits to look along `angle` (radians, the same as the ring's
+// ticks: 0 is right, positive turns clockwise because y points down). `reach`
+// is 0 for straight ahead up to 1 for as far as the eye can turn.
+export function gazeAt(angle, reach = 1) {
+  return { x: Math.cos(angle) * GAZE_REACH.x * reach, y: Math.sin(angle) * GAZE_REACH.y * reach };
+}
+
+// A look around when nothing is wrong: now and then straight ahead, otherwise
+// somewhere at random. `rand` returns 0 to 1, like Math.random.
+export function wanderGaze(rand) {
+  if (rand() < 0.25) return { x: 0, y: 0 };
+  return gazeAt(rand() * 2 * Math.PI, 0.35 + rand() * 0.65);
+}
