@@ -581,6 +581,49 @@ export function hostTree(hosts) {
   return rows;
 }
 
+// Whether one host matches the Hosts list filter and search query (matches
+// host name, address, OS, managed stacks, adoptable projects or containers).
+export function hostMatches(host, { filter = "all", q = "" } = {}) {
+  if (!host) return false;
+  if (filter === "attention" && host.status === "ok" && attention(host).length === 0) return false;
+  if (filter === "updates" && (host.report?.updates?.pending ?? 0) === 0) return false;
+  if (filter === "deploys" && !(host.stacks?.length || host.adoptable?.length)) return false;
+  const needle = q.trim().toLowerCase();
+  if (!needle) return true;
+  const hay = [
+    host.name,
+    host.address,
+    host.report?.os,
+    ...(host.stacks ?? []).flatMap((s) => [s.name, s.path]),
+    ...(host.adoptable ?? []).map((a) => a.project),
+    ...(host.report?.containers ?? []).flatMap((c) => [c.name, c.project]),
+  ].filter(Boolean).join(" ").toLowerCase();
+  return hay.includes(needle);
+}
+
+// Filters a hostTree() result while keeping a Proxmox server row whenever any
+// of its guests match, narrowing its guests to the ones that matched.
+export function filterHostTree(rows, opts = {}) {
+  const { filter = "all", q = "" } = opts;
+  const needle = q.trim().toLowerCase();
+  if (filter === "all" && !needle) return rows;
+  const out = [];
+  for (const row of rows) {
+    const serverOk = hostMatches(row.host, opts);
+    if (!row.host.report?.proxmox) {
+      if (serverOk) out.push(row);
+      continue;
+    }
+    const guests = row.guests.filter((g) => (g.host
+      ? hostMatches(g.host, opts)
+      : filter === "all" && needle && (g.guest.name || "").toLowerCase().includes(needle)));
+    if (serverOk || guests.length > 0) {
+      out.push({ host: row.host, guests: serverOk && !needle && filter === "all" ? row.guests : guests });
+    }
+  }
+  return out;
+}
+
 // A short line under a host's name: what it is and where.
 export function hostSub(host, guest) {
   const r = host?.report ?? {};

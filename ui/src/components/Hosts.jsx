@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { send } from "../api.js";
 import Adopt from "./Adopt.jsx";
 import UrgentRule from "./UrgentRule.jsx";
-import { advisoryUrl, agoText, attention, backupLabel, bytes, containerTrouble, cvss, diskTone, guestHostName, hostSentence, hostStatus, hostTone, lastSeenOnly, guestTone, updatesWaiting, pickedByDefault, attentionTab, hostSub, hostTree, guestsNet, installHelp, patchLabel, patchNowBlocker, sortContainers } from "../lib.js";
+import { advisoryUrl, agoText, attention, backupLabel, bytes, containerTrouble, cvss, diskTone, filterHostTree, guestHostName, hostSentence, hostStatus, hostTone, lastSeenOnly, guestTone, updatesWaiting, pickedByDefault, attentionTab, hostSub, hostTree, guestsNet, installHelp, patchLabel, patchNowBlocker, sortContainers } from "../lib.js";
 
 const FIRST_CONTAINERS = 8;
 const FIRST_IDS = 6; // advisory and CVE ids shown per update before "and N more"
@@ -842,25 +842,26 @@ function remember(key, value) {
 
 // A Proxmox server and its guests: those with Argus as hosts under it, the rest
 // folded into one line until asked for.
-function ServerGroup({ row, session, reload }) {
+function ServerGroup({ row, session, reload, filtering = false }) {
   const { host, guests } = row;
   const gi = useGuestInstall(host, session, reload);
   const [open, setOpen] = useState(() => remembered(`argus.fold.${host.name}`, true));
   const [bareOpen, setBareOpen] = useState(false);
   const flip = () => { remember(`argus.fold.${host.name}`, !open); setOpen(!open); };
+  const expanded = filtering || open;
   const withArgus = guests.filter((g) => g.host);
   const bare = guests.filter((g) => !g.host && !gi.skipped.has(g.guest.vmid));
   const skippedRows = guests.filter((g) => !g.host && gi.skipped.has(g.guest.vmid));
   const addable = bare.filter((g) => gi.canAdd(g.guest, false)).map((g) => g.guest);
   const busy = bare.filter((g) => ["waiting", "running", "failed"].includes(gi.installs[g.guest.vmid]?.state));
-  // Guests being added, or that failed, stay in sight.
-  const shown = bareOpen ? [...bare, ...skippedRows] : busy;
+  // Guests being added, or that failed, stay in sight; under search, show matching bare guests too.
+  const shown = bareOpen || filtering ? [...bare, ...skippedRows] : busy;
   return (
     <div className="fleet-group">
-      <HostRow host={host} toggle={{ open, flip }} />
-      {open && <>
+      <HostRow host={host} toggle={{ open: expanded, flip }} />
+      {expanded && <>
         {withArgus.map((g) => <HostRow key={g.host.id} host={g.host} guest={g.guest} child />)}
-        {bare.length + skippedRows.length > 0 && (
+        {!filtering && bare.length + skippedRows.length > 0 && (
           <div className="fleet-row fleet-child fleet-fold">
             <span className="fleet-name">
               <span className="dot dot-hollow" />
@@ -888,18 +889,62 @@ function ServerGroup({ row, session, reload }) {
   );
 }
 
+const HOST_FILTERS = [
+  ["all", "All"],
+  ["attention", "Needs attention"],
+  ["updates", "Updates"],
+  ["deploys", "Deploys"],
+];
+
 function HostList({ hosts, session, reload }) {
-  const rows = hostTree(hosts);
+  const [filter, setFilter] = useState("all");
+  const [q, setQ] = useState("");
+  const searchRef = useRef(null);
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey) return;
+      const tag = document.activeElement?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || document.activeElement?.isContentEditable) return;
+      if (!searchRef.current) return;
+      e.preventDefault();
+      searchRef.current.focus();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+  const tree = hostTree(hosts);
+  const filtering = filter !== "all" || q.trim() !== "";
+  const rows = filterHostTree(tree, { filter, q });
   return (
-    <div className="fleet" role="list">
-      <div className="fleet-row fleet-headrow" aria-hidden="true">
-        <span className="eyebrow">host</span><span className="eyebrow">needs a look</span>
-        <span className="eyebrow">patching</span><span className="eyebrow">reported</span><span />
-      </div>
-      {rows.map((row) => row.host.report?.proxmox
-        ? <ServerGroup key={row.host.id} row={row} session={session} reload={reload} />
-        : <div className="fleet-group" key={row.host.id}><HostRow host={row.host} /></div>)}
-    </div>
+    <>
+      {hosts.length > 3 && (
+        <div className="toolbar">
+          <div className="segmented" role="group" aria-label="Filter hosts">
+            {HOST_FILTERS.map(([v, label]) => (
+              <button key={v} aria-pressed={filter === v} onClick={() => setFilter(v)}>{label}</button>
+            ))}
+          </div>
+          <input ref={searchRef} className="search" type="search" value={q}
+                 placeholder="Filter by host, IP, stack or container (/)"
+                 aria-label="Filter hosts"
+                 onChange={(e) => setQ(e.target.value)}
+                 onKeyDown={(e) => { if (e.key === "Escape" && q) { setQ(""); searchRef.current?.blur(); } }} />
+        </div>
+      )}
+      {rows.length === 0 ? (
+        <p className="empty">No hosts match.</p>
+      ) : (
+        <div className="fleet" role="list">
+          <div className="fleet-row fleet-headrow" aria-hidden="true">
+            <span className="eyebrow">host</span><span className="eyebrow">needs a look</span>
+            <span className="eyebrow">patching</span><span className="eyebrow">reported</span><span />
+          </div>
+          {rows.map((row) => row.host.report?.proxmox
+            ? <ServerGroup key={row.host.id} row={row} session={session} reload={reload} filtering={filtering} />
+            : <div className="fleet-group" key={row.host.id}><HostRow host={row.host} /></div>)}
+        </div>
+      )}
+    </>
   );
 }
 
