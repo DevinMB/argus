@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { acrossSites, attention, backupLabel, failedUnits, guestsNet, installHelp, guestHostName, hostSub, hostTree, patchLabel, patchNowBlocker, bytes, diskTone, hostSentence, sortContainers, errorText, pagingSentence, watcherSentence, jobLine, took, ago, agoText, filterChecks, groupChecks, headline, isPublic, joinList, ringOrder, safeHref, siteName, siteNote, summarize, jobResult, lifecycle, lifecycleHeadline, nextRun, recentMerges, scheduleDay, tidyTitle, httpText, endpoint, duplicates, placeOf, machineOf, advisoryUrl, cvss, hostStatus, hostTone, updatesWaiting, pickedByDefault , companionsSummary, lastSeenOnly, guestTone, gazeAt, wanderGaze, GAZE_REACH } from "./lib.js";
+import { acrossSites, attention, backupLabel, failedUnits, filterHostTree, guestsNet, installHelp, guestHostName, hostSub, hostTree, patchLabel, patchNowBlocker, bytes, diskTone, hostSentence, sortContainers, errorText, pagingSentence, watcherSentence, jobLine, took, ago, agoText, filterChecks, groupChecks, headline, isPublic, joinList, ringOrder, safeHref, siteName, siteNote, summarize, jobResult, lifecycle, lifecycleHeadline, nextRun, recentMerges, scheduleDay, tidyTitle, httpText, endpoint, duplicates, placeOf, machineOf, advisoryUrl, cvss, hostStatus, hostTone, updatesWaiting, pickedByDefault , companionsSummary, lastSeenOnly, guestTone, gazeAt, wanderGaze, GAZE_REACH } from "./lib.js";
 
 const c = (name, status, extra = {}) => ({
   name, status, site: "B", group: "apps", target: `http://${name}/`, ...extra,
@@ -514,6 +514,33 @@ it("explains why single-host Patch now will be refused before it is pressed", ()
     plan: { backup: "job:bak" },
     safety: { ok: false, backup: "job:bak", net: "its backup is 12 days old (limit 8)" },
   })).toBe("its backup is 12 days old (limit 8)");
+});
+
+describe("filterHostTree", () => {
+  const hosts = [
+    { name: "pve", status: "ok", address: "10.0.0.6", report: { proxmox: { guests: [
+      { vmid: 101, name: "vault", type: "lxc", status: "running" },
+      { vmid: 102, name: "media", type: "qemu", status: "running" },
+    ] } } },
+    { name: "vault", status: "ok", address: "10.0.0.10", report: { updates: { pending: 3, security: 1 }, containers: [{ name: "vaultwarden", project: "vw" }] } },
+    { name: "media", status: "quiet", address: "10.0.0.11", stacks: [{ name: "jellyfin", path: "sites/media/jellyfin" }] },
+    { name: "edge", status: "ok", address: "10.0.1.250", report: { containers: [{ name: "mars-console", project: "mars" }] }, adoptable: [{ project: "mars" }] },
+  ];
+  const tree = hostTree(hosts);
+
+  it("searches across host names, addresses, stacks and containers while keeping parent server", () => {
+    const byContainer = filterHostTree(tree, { q: "vaultwarden" });
+    expect(byContainer).toHaveLength(1);
+    expect(byContainer[0].host.name).toBe("pve");
+    expect(byContainer[0].guests.map((g) => g.host.name)).toEqual(["vault"]);
+    expect(filterHostTree(tree, { q: "10.0.1.250" }).map((r) => r.host.name)).toEqual(["edge"]);
+  });
+
+  it("filters by attention, updates and deploys", () => {
+    expect(filterHostTree(tree, { filter: "attention" })[0].guests.map((g) => g.host.name)).toEqual(["media"]);
+    expect(filterHostTree(tree, { filter: "updates" })[0].guests.map((g) => g.host.name)).toEqual(["vault"]);
+    expect(filterHostTree(tree, { filter: "deploys" }).map((r) => r.host.name)).toEqual(["pve", "edge"]);
+  });
 });
 
 describe("the eye's gaze", () => {
