@@ -64,7 +64,8 @@ type Deployer struct {
 	PolicyPath   string
 	Policy       *Policy
 	PolicyErr    error
-	policyHash   string // sha256 of the policy file as last read
+	policyHash   string            // sha256 of the policy file as last read
+	triedFailed  map[string]string // stack path -> failed digest already tried in this process
 	compose      func(dir string, env []string, args ...string) (string, error)
 	now          func() time.Time
 	// prune removes the images a stack moved on from (prune.go), keeping keep.
@@ -145,6 +146,9 @@ func (d *Deployer) due(s *deployState, st StackSpec) bool {
 	if r.Result == "ok" {
 		return false
 	}
+	if d.triedFailed[st.Path] != st.Digest {
+		return true // retry once after a restart (for example after install.sh updates ReadWritePaths)
+	}
 	return d.now().Sub(time.Unix(int64(r.At), 0)) > retryFailedAfter
 }
 
@@ -182,6 +186,14 @@ func (d *Deployer) Apply(plan *DeployPlan) bool {
 			s.RefusedUnder[st.Path] = d.policyHash
 		} else {
 			delete(s.RefusedUnder, st.Path)
+		}
+		if d.triedFailed == nil {
+			d.triedFailed = map[string]string{}
+		}
+		if r.Result == "ok" || r.Result == "refused" {
+			delete(d.triedFailed, st.Path)
+		} else {
+			d.triedFailed[st.Path] = st.Digest
 		}
 		_ = d.save(s)
 	}
