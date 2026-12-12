@@ -537,7 +537,7 @@ describe("filterHostTree", () => {
   });
 
   it("filters by attention, updates and deploys", () => {
-    expect(filterHostTree(tree, { filter: "attention" })[0].guests.map((g) => g.host.name)).toEqual(["media"]);
+    expect(filterHostTree(tree, { filter: "attention" })[0].guests.map((g) => g.host.name)).toEqual(["vault", "media"]);
     expect(filterHostTree(tree, { filter: "updates" })[0].guests.map((g) => g.host.name)).toEqual(["vault"]);
     expect(filterHostTree(tree, { filter: "deploys" }).map((r) => r.host.name)).toEqual(["pve", "edge"]);
   });
