@@ -211,3 +211,43 @@ func TestAfterARestartTheFirstReportStillSaysWhatIsDeployed(t *testing.T) {
 		t.Fatalf("results after a restart: %+v", got)
 	}
 }
+
+// Re-running install.sh (for example after widening policy_roots) restarts the
+// companion: a failed stack retries once right away instead of waiting an hour.
+func TestAFailedDeployRetriesOnceAfterARestart(t *testing.T) {
+	d, f := newTestDeployer(t)
+	f.failUp = true
+	plan := &DeployPlan{Stacks: []StackSpec{stack("d1", "v1")}}
+	if !d.Apply(plan) {
+		t.Fatal("first deploy did not run")
+	}
+	if r := d.Results(plan)[0]; r.Result != "failed" {
+		t.Fatalf("want failed, got %+v", r)
+	}
+	if d.Apply(plan) {
+		t.Fatal("same process retried a failed digest before the cooldown")
+	}
+
+	// Fresh process, still failing: tries once immediately, then cools down again.
+	restarted := newDeployer(d.StateDir, d.PolicyPath)
+	restarted.compose = f.run
+	restarted.prune = func(string, map[string]bool) string { return "" }
+	if !restarted.Apply(plan) {
+		t.Fatal("restarted companion did not retry previously failed digest")
+	}
+	if restarted.Apply(plan) {
+		t.Fatal("restarted companion retried a second time without waiting")
+	}
+
+	// Fresh process once the cause is fixed: retries and succeeds.
+	f.failUp = false
+	fixed := newDeployer(d.StateDir, d.PolicyPath)
+	fixed.compose = f.run
+	fixed.prune = func(string, map[string]bool) string { return "" }
+	if !fixed.Apply(plan) {
+		t.Fatal("restarted companion did not retry after fix")
+	}
+	if r := fixed.Results(plan)[0]; r.Result != "ok" {
+		t.Fatalf("want ok after fix, got %+v", r)
+	}
+}
