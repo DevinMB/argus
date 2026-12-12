@@ -7,7 +7,7 @@ const WORD = {
 
 // One change's path from update PR to healthy (argus github.track), each step
 // with its detail.
-export default function Track({ steps, now }) {
+export default function Track({ steps, now, wireHref }) {
   return (
     <ol className="track">
       {steps.map((s) => {
@@ -26,6 +26,9 @@ export default function Track({ steps, now }) {
               <div className="step-detail">
                 {inside ? <a href={inside}>{s.detail}</a>
                   : href ? <a href={href} target="_blank" rel="noreferrer">{s.detail}</a> : s.detail}
+                {wireHref && s.key === "healthy" && s.status === "not_wired" && (
+                  <> · <a href={wireHref}>Add a health check</a></>
+                )}
               </div>
             </div>
           </li>

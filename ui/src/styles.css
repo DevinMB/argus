@@ -369,6 +369,18 @@ button { font: inherit; color: inherit; }
 .updates-head .lede { margin: 0; max-width: 72ch; }
 .updates-head .actions { margin-top: 24px; }
 
+.board-quiet {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  padding: 10px 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel);
+}
+.board-trail { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 12.5px; color: var(--muted); }
+.board-trail li { display: inline-flex; align-items: center; gap: 6px; }
+.board-trail li:not(:last-child)::after { content: "→"; color: var(--line-strong); margin-left: 4px; font-family: var(--mono); }
+.board-trail .trail-live { color: var(--text); font-weight: 500; }
+.board-trail .trail-live .lane-n { border-color: var(--up); color: var(--up); }
+.trail-count { font: 12px var(--mono); color: var(--up); }
+.board-toggle { margin: 6px 0 0; text-align: right; }
+
 .board {
   list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(5, 1fr);
   border: 1px solid var(--line); border-radius: 8px; overflow: hidden;
@@ -420,6 +432,9 @@ button { font: inherit; color: inherit; }
 .app-where { font: 12.5px var(--sans); text-transform: none; letter-spacing: 0; color: var(--muted); }
 .app-sentence { color: var(--muted); font-size: 13.5px; overflow-wrap: anywhere; }
 .app-when { font: 12px var(--mono); color: var(--muted); display: flex; gap: 8px; align-items: center; white-space: nowrap; }
+.app-chev { color: var(--line-strong); font-size: 11px; display: inline-block; transition: transform 0.16s var(--ease-out), color 0.16s; }
+.app-row:hover .app-chev { color: var(--muted); }
+.app-row[aria-expanded="true"] .app-chev { transform: rotate(90deg); color: var(--text); }
 .app-down .app-sentence, .app-failing .app-sentence { color: var(--text); }
 .app-more { padding: 16px 8px 18px 30px; background: var(--panel); border-top: 1px dashed var(--line); }
 .app-more .track { margin-bottom: 16px; }
