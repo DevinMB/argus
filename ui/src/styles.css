@@ -101,13 +101,24 @@ button { font: inherit; color: inherit; }
 .tick-down { stroke: var(--down); animation: pulse 1.6s ease-in-out infinite; }
 .tick-unknown { stroke: var(--unknown); }
 .tick-paused { stroke: var(--paused); opacity: 0.6; }
-.eye-center {
-  position: absolute; inset: 0; display: grid; place-content: center; text-align: center;
-  pointer-events: none;
-}
-.big { font: 300 54px/1 var(--sans); letter-spacing: -0.02em; }
-.big .of { font-size: 22px; color: var(--muted); margin-left: 2px; }
-.eye-center .eyebrow { margin-top: 8px; }
+/* The eye of Argus in the ring (Eye.jsx), drawn like an eye on a Greek vase. */
+.argus-eye { pointer-events: none; }
+.eye-brow { fill: none; stroke: var(--muted); stroke-width: 1.6; stroke-linecap: round;
+  transition: transform 0.4s ease, stroke 0.4s; }
+.argus-eye.alarmed .eye-brow { transform: translateY(-3px); stroke: var(--down); }
+.eye-ball { transform-box: view-box; transform-origin: 100px 100px; transition: transform 0.07s ease-in; }
+.eye-ball.shut { transform: scaleY(0.06); }
+.eye-white { fill: var(--text); }
+.eye-lid { fill: none; stroke: var(--text); stroke-width: 2.2; stroke-linejoin: round; }
+.eye-flick { fill: none; stroke: var(--text); stroke-width: 2.2; stroke-linecap: round; }
+.eye-iris { transition: transform 0.28s cubic-bezier(0.3, 0.7, 0.2, 1); }
+.iris { fill: var(--accent); transition: fill 0.4s; }
+.argus-eye.alarmed .iris { fill: var(--down); }
+.iris-ring { fill: none; stroke: var(--bg); stroke-width: 1.4; opacity: 0.55; }
+.pupil { fill: var(--bg); }
+.glint { fill: #fff; opacity: 0.9; }
+.eye-caption { font: 9px var(--mono); letter-spacing: 0.08em; fill: var(--muted); text-anchor: middle;
+  text-transform: uppercase; }
 
 .hero-side h1 { font: 400 40px/1.1 var(--sans); letter-spacing: -0.02em; margin: 0 0 12px; }
 .lede { color: var(--muted); max-width: 52ch; margin: 0 0 28px; }

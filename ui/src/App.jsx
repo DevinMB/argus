@@ -295,15 +295,8 @@ export default function App() {
           )}
           <section className="hero">
             <div className="eye">
-              <Ring checks={checks} siteOrder={siteOrder} onPick={select} />
-              <div className="eye-center">
-                {sum.down ? (
-                  <><div className="big st-down">{sum.down}</div><div className="eyebrow">down</div></>
-                ) : (
-                  <><div className="big">{sum.up}<span className="of">/{sum.total}</span></div>
-                    <div className="eyebrow">checks up</div></>
-                )}
-              </div>
+              <Ring checks={checks} siteOrder={siteOrder} onPick={select}
+                    caption={sum.down ? `${sum.down} down` : `${sum.up}/${sum.total} up`} />
             </div>
             <div className="hero-side">
               <h1>{headline(sum, summarize(critical))}</h1>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { acrossSites, attention, backupLabel, failedUnits, guestsNet, installHelp, guestHostName, hostSub, hostTree, patchLabel, bytes, diskTone, hostSentence, sortContainers, errorText, pagingSentence, watcherSentence, jobLine, took, ago, agoText, filterChecks, groupChecks, headline, isPublic, joinList, ringOrder, safeHref, siteName, siteNote, summarize, jobResult, lifecycle, lifecycleHeadline, nextRun, recentMerges, scheduleDay, tidyTitle, httpText, endpoint, duplicates, placeOf, machineOf, advisoryUrl, cvss, hostStatus, hostTone, updatesWaiting, pickedByDefault , companionsSummary, lastSeenOnly, guestTone } from "./lib.js";
+import { acrossSites, attention, backupLabel, failedUnits, guestsNet, installHelp, guestHostName, hostSub, hostTree, patchLabel, bytes, diskTone, hostSentence, sortContainers, errorText, pagingSentence, watcherSentence, jobLine, took, ago, agoText, filterChecks, groupChecks, headline, isPublic, joinList, ringOrder, safeHref, siteName, siteNote, summarize, jobResult, lifecycle, lifecycleHeadline, nextRun, recentMerges, scheduleDay, tidyTitle, httpText, endpoint, duplicates, placeOf, machineOf, advisoryUrl, cvss, hostStatus, hostTone, updatesWaiting, pickedByDefault , companionsSummary, lastSeenOnly, guestTone, gazeAt, wanderGaze, GAZE_REACH } from "./lib.js";
 
 const c = (name, status, extra = {}) => ({
   name, status, site: "B", group: "apps", target: `http://${name}/`, ...extra,
@@ -504,4 +504,24 @@ it("hosts with security updates are ticked for patching, when they can be patche
   expect(rows.find((r) => r.name === "queued").state).toBe("waiting its turn");
   // Not the Proxmox server, not one already on its way, not one without security updates.
   expect(pickedByDefault(rows)).toEqual(["nas"]);
+});
+
+describe("the eye's gaze", () => {
+  it("looks along a tick's angle, further sideways than up and down", () => {
+    const right = gazeAt(0);
+    expect(right.x).toBeCloseTo(GAZE_REACH.x);
+    expect(right.y).toBeCloseTo(0);
+    const up = gazeAt(-Math.PI / 2); // the tick at twelve o'clock
+    expect(up.x).toBeCloseTo(0);
+    expect(up.y).toBeCloseTo(-GAZE_REACH.y);
+    expect(gazeAt(Math.PI, 0.5).x).toBeCloseTo(-GAZE_REACH.x / 2);
+  });
+
+  it("wanders within reach, and sometimes looks straight ahead", () => {
+    expect(wanderGaze(() => 0.1)).toEqual({ x: 0, y: 0 });
+    for (let i = 0; i < 200; i++) {
+      const { x, y } = wanderGaze(Math.random);
+      expect((x / GAZE_REACH.x) ** 2 + (y / GAZE_REACH.y) ** 2).toBeLessThanOrEqual(1 + 1e-9);
+    }
+  });
 });
