@@ -2,11 +2,11 @@ import { useEffect, useId, useState } from "react";
 import { gazeAt, wanderGaze } from "../lib.js";
 
 // Argus Panoptes, the watchman with a hundred eyes, drawn as a carved sentinel
-// crest: a dark geometric almond, three tapered crown rays above, a teardrop
-// pendant below, and a glowing reticle core. While everything is up it scans
-// calmly and blinks now and then. When a check goes down it turns red and locks
-// onto that check's tick; with several, it blinks from one to the next. With
-// reduced motion it holds still.
+// crest: a dark geometric almond, three tapered crown rays above, and a glowing
+// reticle core. While everything is up it scans calmly and blinks now and then.
+// When a check has issues (failing or down) it turns red and looks at that
+// check's tick; with several, it blinks from one to the next. With reduced
+// motion it holds still.
 const ALMOND = "M58 95 Q100 66 142 95 Q100 124 58 95 Z";
 const BEVEL = "M66 95 Q100 73 134 95 Q100 117 66 95 Z";
 const BLINK = 140; // ms the shutter stays shut
@@ -66,7 +66,6 @@ export default function Eye({ angles }) {
         <path d="M71.5 64.5 L81.5 79.5 L86 76.5 Z" />
         <path d="M128.5 64.5 L118.5 79.5 L114 76.5 Z" />
       </g>
-      <path className="eye-drop" d="M100 114 L103.5 121.3 A3.8 3.8 0 1 1 96.5 121.3 Z" />
       <g className={`eye-ball${shut ? " shut" : ""}`}>
         <defs><clipPath id={clip}><path d={ALMOND} /></clipPath></defs>
         <path className="eye-well" d={ALMOND} />
