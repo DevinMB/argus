@@ -5,7 +5,7 @@ import logging
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from test_auth import sign_up
+from test_auth import PASSWORD, sign_up
 
 from argus import configsrc
 from argus.app import create_app
@@ -230,3 +230,48 @@ def test_an_import_counts_a_port_already_watched_by_another_kind():
     assert items["couchdb-250"]["state"] == "covered"
     assert items["couchdb-250"]["covered_by"] == "couchdb"
     assert items["other"]["state"] == "new"
+
+
+def test_db_config_keeps_check_state_and_last_ok_across_restart(tmp_path, prober, caplog):
+    """When config lives in the database (no mounted argus.yml), restarting Argus
+    must not prune check history, last_ok, transitions or pauses before loading it."""
+    from argus.probes import Result
+    caplog.set_level(logging.WARNING, logger="argus")
+    db, absent = tmp_path / "argus.db", tmp_path / "absent.yml"
+    now = 1_700_000_000.0
+
+    rt1 = Runtime(absent, db, prober=prober, clock=lambda: now)
+    with TestClient(create_app(rt1, start_scheduler=False)) as c1:
+        csrf = {"X-CSRF-Token": sign_up(c1, caplog)["csrf"]}
+        base = c1.get("/api/config").json()["base"]
+        r = c1.post("/api/config/checks", headers=csrf, json={
+            "base": base,
+            "checks": [
+                {"name": "vault", "kind": "http", "target": "https://vault.example/"},
+                {"name": "blog", "kind": "http", "target": "https://blog.example/"},
+            ],
+        })
+        assert r.status_code == 200
+        rt1.store.record("vault", Result(True, 0.05), now)
+        rt1.store.record("blog", Result(True, 0.05), now)
+        rt1.store.pause("blog", "maintenance", "resumed", now)
+
+    # Restart Argus against the same database, then fail vault right away.
+    rt2 = Runtime(absent, db, prober=prober, clock=lambda: now + 60)
+    with TestClient(create_app(rt2, start_scheduler=False)) as c2:
+        csrf2 = {"X-CSRF-Token": c2.post("/api/login", json={"password": PASSWORD}).json()["csrf"]}
+        rt2.store.record("vault", Result(False, 0.1, "connection refused"), now + 60)
+        vault = c2.get("/api/checks/vault").json()
+        blog = c2.get("/api/checks/blog").json()
+        assert vault["last_ok"] == now
+        assert any(t["to_status"] == "up" for t in vault["transitions"])
+        assert blog["status"] == "paused"
+        assert blog["last_ok"] == now
+
+        # Removing a check from the DB config still prunes its state.
+        base2 = c2.get("/api/config").json()["base"]
+        r = c2.delete(f"/api/config/entries/checks/blog?base={base2}", headers=csrf2)
+        assert r.status_code == 200
+        assert rt2.store.get("blog").last_ok is None
+        assert rt2.store.pause_of("blog") is None
+

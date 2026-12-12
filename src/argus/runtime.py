@@ -53,7 +53,11 @@ class Runtime:
         self.next_due: dict[str, float] = {}
         self._sem = asyncio.Semaphore(MAX_CONCURRENT)
         self._running: set[asyncio.Task] = set()
-        self.store.prune(self.names())
+        if config_path.exists():
+            # Only prune once a config has been loaded; when config comes from
+            # the database or git, ConfigSource calls apply_text() (which prunes)
+            # after startup.
+            self.store.prune(self.names())
 
     def names(self) -> set[str]:
         return ({c.name for c in self.config.checks} | {h.name for h in self.config.heartbeats}
