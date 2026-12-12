@@ -315,7 +315,13 @@ class Alerter:
                         f"{f['package']} has {flaw} ({f['cve'] or f['summary'][:80]}). Its fix, "
                         f"PR #{f['pr']}, {how}.", "#/updates")
         if rules["companions"]:
+            # Argus itself was down (its server rebooted, or Update Argus): every host's
+            # last report is old only because nobody was listening. Give them one quiet
+            # limit to report again before calling any of them quiet.
+            settling = now - rt.started <= QUIET_AFTER
             for c in rt.companions.views():
+                if c["status"] == "quiet" and settling:
+                    continue
                 if c["status"] == "quiet" and c["refused"]:
                     # The host is up and sending; saying "gone quiet" would send its
                     # owner to look at a machine that is fine.

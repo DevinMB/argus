@@ -176,6 +176,19 @@ def test_a_read_only_install_is_told_so(client, csrf):
     assert report(client, me["token"])[0].json()["read_only"] is True
 
 
+def test_a_restarted_argus_waits_for_hosts_before_calling_them_quiet(
+        client, csrf, rt, clock, tmp_path):
+    me = enroll(client, new_code(client, csrf)["code"]).json()
+    report(client, me["token"])
+    clock.now += 600  # Argus was down for ten minutes, then starts again
+    rt.started = clock.now
+    settings = Settings(rt.store.db, load_key(tmp_path / "argus.key"))
+    alerter = Alerter(rt, settings, httpx.AsyncClient())
+    assert "companion:nas" not in alerter.problems()
+    clock.now += QUIET_AFTER + 1  # still nothing after a full quiet limit: it is quiet
+    assert list(alerter.problems()) == ["companion:nas"]
+
+
 def test_quiet_hosts_and_full_disks_page(client, csrf, rt, clock, tmp_path):
     me = enroll(client, new_code(client, csrf)["code"]).json()
     # 91%: deals-lab's disk filled from here in a day (RCA 2026-11-16), so it pages.
