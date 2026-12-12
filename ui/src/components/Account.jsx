@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { send } from "../api.js";
 import { companionsSummary } from "../lib.js";
 import { UsageDiary } from "./Diary.jsx";
@@ -109,19 +109,92 @@ function Companions({ rows }) {
 
 // Argus's own version, what is new, and Update Argus (done by the companion on
 // Argus's machine, which puts the old version back if the new one is unhealthy).
-function ArgusVersion({ session }) {
+function ArgusVersion({ session, onUpdating }) {
   const [v, setV] = useState(null);
   const [error, setError] = useState(null);
-  const load = useCallback(() => send("GET", "/api/argus/version").then(setV, (e) => setError(e.message)), []);
-  useEffect(() => { load(); }, [load]);
+  const [checking, setChecking] = useState(false);
+  const [checkMsg, setCheckMsg] = useState(null);
+  const [restarting, setRestarting] = useState(false);
+  const startCommit = useRef(null);
   const busy = ["waiting", "running"].includes(v?.update?.state);
+  const watching = busy || restarting;
+
+  const load = useCallback(() => send("GET", "/api/argus/version").then((next) => {
+    setV(next);
+    setError(null);
+    const nextBusy = ["waiting", "running"].includes(next?.update?.state);
+    if (nextBusy) {
+      startCommit.current ||= next.current;
+      onUpdating?.(true);
+    }
+    if (startCommit.current && next.current && next.current !== startCommit.current) {
+      window.location.reload();
+      return;
+    }
+    if (!nextBusy) {
+      setRestarting(false);
+      onUpdating?.(false);
+      startCommit.current = null;
+    }
+  }, (e) => {
+    if (watching && (!e.status || e.status >= 502)) {
+      setRestarting(true);
+      setError(null);
+    } else {
+      setError(e.message);
+    }
+  }), [watching, onUpdating]);
+
+  useEffect(() => { load(); }, [load]);
   useEffect(() => {
-    if (!busy) return undefined;
-    const t = setInterval(load, 5000); // Argus restarts mid-way: keep asking
+    if (!watching) return undefined;
+    const t = setInterval(load, 3000); // Argus restarts mid-way: keep asking
     return () => clearInterval(t);
-  }, [busy, load]);
+  }, [watching, load]);
+
   if (!v) return null;
-  const act = (url) => send("POST", url, {}, session.csrf).then(setV, (e) => setError(e.message));
+
+  const checkNow = async () => {
+    setChecking(true);
+    setError(null);
+    setCheckMsg(null);
+    try {
+      const next = await send("POST", "/api/argus/version/check", {}, session.csrf);
+      setV(next);
+      if (next.error) {
+        setCheckMsg(null);
+      } else if (next.up_to_date) {
+        setCheckMsg(next.released
+          ? `Checked just now: ${next.version} is the newest.`
+          : "Checked just now: up to date.");
+      } else if (next.behind > 0) {
+        setCheckMsg(next.released
+          ? `Checked just now: ${next.latest} is out.`
+          : `Checked just now: ${next.behind} change${next.behind === 1 ? "" : "s"} ahead.`);
+      } else {
+        setCheckMsg("Checked just now.");
+      }
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  const startUpdate = async () => {
+    setError(null);
+    setCheckMsg(null);
+    startCommit.current = v.current;
+    onUpdating?.(true);
+    try {
+      setV(await send("POST", "/api/argus/update", {}, session.csrf));
+    } catch (e) {
+      onUpdating?.(false);
+      startCommit.current = null;
+      setError(e.message);
+    }
+  };
+
   const u = v.update;
   const fresh = u && u.state !== "waiting" && u.state !== "running" && Date.now() / 1000 - (u.finished ?? u.at) < 86400;
   return (
@@ -153,13 +226,15 @@ function ArgusVersion({ session }) {
       {v.changes.length > 0 && (
         <ul className="changes small">{v.changes.map((c, i) => <li key={i}>{c}</li>)}</ul>
       )}
-      {(busy || fresh) && (
+      {restarting ? (
+        <p className="small" role="status">Argus is restarting; this page reloads when it is back.</p>
+      ) : (busy || fresh) && (
         <p className={`small ${u.state === "ok" ? "st-up" : busy ? "" : "st-failing"}`} role="status">
           {UPDATE[u.state]}{u.summary && !busy ? `: ${u.summary.replace(/^updated;\s*/i, "")}` : ""}</p>
       )}
-      {session?.signed_in && v.behind > 0 && !v.pinned && !busy && (v.host ? (
+      {session?.signed_in && v.behind > 0 && !v.pinned && !watching && (v.host ? (
         <div className="actions">
-          <button className="btn btn-primary" onClick={() => act("/api/argus/update")}>Update Argus</button>
+          <button className="btn btn-primary" onClick={startUpdate}>Update Argus</button>
           <span className="muted small">The companion on {v.host} pulls it and restarts Argus; if the new one is not healthy within 3 minutes, the old one comes back.</span>
         </div>
       ) : (
@@ -168,14 +243,21 @@ function ArgusVersion({ session }) {
           <pre className="snippet command">docker compose pull && docker compose up -d</pre>
         </>
       ))}
-      {session?.signed_in && <p><button className="link-button small" onClick={() => act("/api/argus/version/check")}>Check now</button></p>}
+      {session?.signed_in && (
+        <p className="small">
+          <button className="link-button small" disabled={checking || watching} onClick={checkNow}>
+            {checking ? "Checking…" : "Check now"}
+          </button>
+          {checkMsg && <> <span className="muted" role="status">{checkMsg}</span></>}
+        </p>
+      )}
       <Companions rows={v.companions ?? []} />
       {error && <p className="form-error" role="alert">{error}</p>}
     </div>
   );
 }
 
-export default function Account({ session, onSession, onDiary }) {
+export default function Account({ session, onSession, onDiary, onUpdating }) {
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
   const [msg, setMsg] = useState(null);
@@ -206,7 +288,7 @@ export default function Account({ session, onSession, onDiary }) {
     <section className="settings">
       <h1>Account</h1>
 
-      <ArgusVersion session={session} />
+      <ArgusVersion session={session} onUpdating={onUpdating} />
 
       <div className="panel">
         <h2 className="eyebrow">Who can see the dashboard</h2>
