@@ -24,33 +24,59 @@ const untracked = (s) => s.label === "Not tracked";
 const groupOf = (s) => (s.you ? "you" : s.tone === "accent" ? "moving" : untracked(s) ? "untracked" : "done");
 
 // Where every app is right now: one column per stage a change passes through.
+// When nothing is in flight, collapses into a compact one-line trail until asked.
 function Board({ rows }) {
-  return (
-    <ol className="board" aria-label="Where each app is">
-      {STAGES.map(([key, title, hint], i) => {
-        const here = rows.filter((r) => r.state.column === key && !untracked(r.state));
-        return (
-          <li key={key} className={`lane ${here.length ? "lane-busy" : ""}`}>
-            <div className="lane-head">
+  const [expanded, setExpanded] = useState(false);
+  const tracked = rows.filter((r) => !untracked(r.state));
+  const active = tracked.filter((r) => r.state.column !== "live").length;
+  const live = tracked.length - active;
+  if (active === 0 && !expanded) {
+    return (
+      <div className="board-quiet" aria-label="Pipeline stages">
+        <ol className="board-trail">
+          {STAGES.map(([key, title], i) => (
+            <li key={key} className={key === "live" ? "trail-live" : ""}>
               <span className="lane-n">{i + 1}</span>
-              <span className="lane-title">{title}</span>
-              <span className="lane-count">{here.length}</span>
-            </div>
-            <p className="lane-hint">{hint}</p>
-            <div className="lane-apps">
-              {!here.length && <span className="lane-empty">none</span>}
-              {key === "live" && here.length > 0 && <a className="lane-empty" href="#up-to-date">listed below</a>}
-              {key !== "live" && here.map(({ repo, state }) => (
-                <a key={repo.name} href={`#/updates/${encodeURIComponent(repo.name)}`}
-                   className={`app-chip tone-bg-${state.tone}`} title={state.label}>
-                  {repo.name}
-                </a>
-              ))}
-            </div>
-          </li>
-        );
-      })}
-    </ol>
+              <span>{title}</span>
+              {key === "live" && live > 0 && <span className="trail-count">{live}</span>}
+            </li>
+          ))}
+        </ol>
+        <button className="link-button small" onClick={() => setExpanded(true)}>Show board</button>
+      </div>
+    );
+  }
+  return (
+    <div className="board-wrap">
+      <ol className="board" aria-label="Where each app is">
+        {STAGES.map(([key, title, hint], i) => {
+          const here = rows.filter((r) => r.state.column === key && !untracked(r.state));
+          return (
+            <li key={key} className={`lane ${here.length ? "lane-busy" : ""}`}>
+              <div className="lane-head">
+                <span className="lane-n">{i + 1}</span>
+                <span className="lane-title">{title}</span>
+                <span className="lane-count">{here.length}</span>
+              </div>
+              <p className="lane-hint">{hint}</p>
+              <div className="lane-apps">
+                {!here.length && <span className="lane-empty">none</span>}
+                {key === "live" && here.length > 0 && <a className="lane-empty" href="#up-to-date">listed below</a>}
+                {key !== "live" && here.map(({ repo, state }) => (
+                  <a key={repo.name} href={`#/updates/${encodeURIComponent(repo.name)}`}
+                     className={`app-chip tone-bg-${state.tone}`} title={state.label}>
+                    {repo.name}
+                  </a>
+                ))}
+              </div>
+            </li>
+          );
+        })}
+      </ol>
+      {active === 0 && (
+        <p className="board-toggle"><button className="link-button small" onClick={() => setExpanded(false)}>Collapse board</button></p>
+      )}
+    </div>
   );
 }
 
@@ -76,9 +102,10 @@ function PipelineBehind({ repos }) {
 
 function Details({ repo, now, csrf }) {
   const byGate = repo.merged.filter((m) => isAuto(m.by)).length;
+  const wireHref = csrf && !repo.check ? `#/?add=${encodeURIComponent(repo.name)}` : null;
   return (
     <div className="app-more">
-      <Track steps={repo.track} now={now} />
+      <Track steps={repo.track} now={now} wireHref={wireHref} />
       {repo.updates.length > 0 && (
         <>
           <h4 className="eyebrow">open update PRs</h4>
@@ -143,6 +170,7 @@ function AppRow({ repo, state, now, open, onToggle, grouped, csrf }) {
         <span className="app-when">
           {alerts > 0 && <span className="chip sev-high">{alerts} alert{alerts > 1 ? "s" : ""}</span>}
           {when}
+          <span className="app-chev" aria-hidden="true">▸</span>
         </span>
       </button>
       {open && <Details repo={repo} now={now} csrf={csrf} />}
