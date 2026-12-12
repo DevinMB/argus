@@ -88,8 +88,8 @@ button { font: inherit; color: inherit; }
 
 /* hero: the eye and the meters */
 .hero {
-  display: grid; grid-template-columns: auto 1fr; gap: 56px; align-items: center;
-  padding: 48px 0 40px;
+  display: grid; grid-template-columns: auto 1fr; gap: 48px; align-items: center;
+  padding: 32px 0 28px;
 }
 .eye { position: relative; width: 320px; height: 320px; }
 .ring { display: block; overflow: visible; }
@@ -317,10 +317,11 @@ button { font: inherit; color: inherit; }
 .tabs { display: flex; gap: 4px; margin-right: auto; margin-left: 12px; }
 .tabs a {
   text-decoration: none; color: var(--muted); font-size: 13px; padding: 5px 12px;
-  border-radius: 999px; display: inline-flex; align-items: center; gap: 7px;
+  border-radius: 999px; border: 1px solid transparent; display: inline-flex; align-items: center; gap: 7px;
+  transition: color 0.15s, background-color 0.15s, border-color 0.15s;
 }
 .tabs a:hover { color: var(--text); }
-.tabs a[aria-current="page"] { background: var(--raise); color: var(--text); }
+.tabs a[aria-current="page"] { background: var(--raise); border-color: var(--line-strong); color: var(--text); font-weight: 500; }
 /* Settings pages: Account, GitHub and Config, one click apart. */
 .subtabs { display: flex; gap: 4px; padding-top: 20px; overflow-x: auto; scrollbar-width: none; }
 .subtabs::-webkit-scrollbar { display: none; }

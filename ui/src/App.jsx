@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useArgus, useSession } from "./api.js";
 import Account from "./components/Account.jsx";
 import AlertsPage from "./components/AlertsPage.jsx";
@@ -119,6 +119,20 @@ export default function App() {
   const [status, setStatus] = useState("all");
   const [site, setSite] = useState("all");
   const [q, setQ] = useState("");
+  const searchRef = useRef(null);
+  useEffect(() => {
+    if (view !== "checks") return undefined;
+    const onKey = (e) => {
+      if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey) return;
+      const tag = document.activeElement?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || document.activeElement?.isContentEditable) return;
+      if (!searchRef.current) return;
+      e.preventDefault();
+      searchRef.current.focus();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [view]);
   const [, tick] = useState(0);
   useEffect(() => {
     const t = setInterval(() => tick((n) => n + 1), 1000);
@@ -171,6 +185,15 @@ export default function App() {
     if (!session?.signed_in) return setEditable(false);
     send("GET", "/api/config").then((c) => setEditable(c.editable), () => setEditable(false));
   }, [session?.signed_in, view]);
+  // #/?add=<name> from Updates' "Add a health check": open the form prefilled.
+  useEffect(() => {
+    if (view !== "checks" || !editable) return;
+    const add = new URLSearchParams((window.location.hash.split("?")[1]) ?? "").get("add");
+    if (!add) return;
+    setSaved(null);
+    setEditing({ initial: { name: add.toLowerCase().replace(/[^a-z0-9-]/g, "-").replace(/^-+/, "") } });
+    window.location.hash = "/";
+  }, [view, editable]);
   const afterSave = (out) => {
     setEditing(null);
     setSaved(savedText(out));
@@ -308,8 +331,8 @@ export default function App() {
               {checks.length ? (
                 <p className="lede">
                   {checks.length} check{checks.length === 1 ? "" : "s"} in {groupChecks(checks).length} group{groupChecks(checks).length === 1 ? "" : "s"}, every
-                  minute{acrossSites(siteOrder.length)}. Three failures in a row and a check is down; the ones set to
-                  alert send you a message.{sum.down > 0 && !summarize(critical).down && " Nothing that alerts you is down."}
+                  minute{acrossSites(siteOrder.length)}.
+                  {sum.down > 0 && !summarize(critical).down && " Nothing that alerts you is down."}
                 </p>
               ) : (
                 <p className="lede">
@@ -390,8 +413,10 @@ export default function App() {
             <Segmented label="Status" value={status} options={STATUS_FILTERS} onChange={setStatus} />
             {manySites && <Segmented label="Site" value={site} options={siteFilters} onChange={setSite} />}
             <Segmented label="Group checks" value={groupBy} options={GROUP_BY} onChange={setGroupBy} />
-            <input className="search" type="search" placeholder="Filter by name, target or tag"
-                   value={q} onChange={(e) => setQ(e.target.value)} aria-label="Filter checks" />
+            <input ref={searchRef} className="search" type="search" placeholder="Filter by name, target or tag (/)"
+                   value={q} onChange={(e) => setQ(e.target.value)}
+                   onKeyDown={(e) => { if (e.key === "Escape" && q) { setQ(""); searchRef.current?.blur(); } }}
+                   aria-label="Filter checks" />
             {editable && !editing && <button className="btn" onClick={() => { setSaved(null); openWatch("one"); }}>Add a check</button>}
           </section>}
 
