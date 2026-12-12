@@ -325,8 +325,10 @@ def test_read_again_waits_for_the_new_files(env):
     report(c, tok)
     c.post("/api/adopt/nas/media/read", headers=csrf)
     report(c, tok, collected=collected())
-    assert c.get("/api/adopt/nas/media", headers=csrf).json()["state"] == "ready"
+    first = c.get("/api/adopt/nas/media", headers=csrf).json()
+    assert first["state"] == "ready" and isinstance(first["at"], float)
     again = c.post("/api/adopt/nas/media/read", headers=csrf).json()
     assert again["state"] == "collecting"
     report(c, tok, collected=collected())
-    assert c.get("/api/adopt/nas/media", headers=csrf).json()["state"] == "ready"
+    second = c.get("/api/adopt/nas/media", headers=csrf).json()
+    assert second["state"] == "ready" and second["at"] >= first["at"]
