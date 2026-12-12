@@ -27,7 +27,7 @@ export default function Ring({ checks, siteOrder, size = 320, onPick, caption })
          aria-label={caption || `${checks.length} checks`}>
       <circle cx={cx} cy={cy} r="54" className="ring-inner" />
       <Eye angles={watched} />
-      {caption && <text x={cx} y="138" className="eye-caption">{caption}</text>}
+      {caption && <text x={cx} y="141" className="eye-caption">{caption}</text>}
       {ticks.map(({ c, x1, y1, x2, y2 }) => (
         <line key={c.name} x1={x1} y1={y1} x2={x2} y2={y2}
               className={`tick tick-${c.status}`} onClick={() => onPick?.(c.name)}>
