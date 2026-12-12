@@ -64,9 +64,9 @@ type Deployer struct {
 	PolicyPath   string
 	Policy       *Policy
 	PolicyErr    error
-	policyHash  string            // sha256 of the policy file as last read
-	triedFailed map[string]string // stack path -> failed digest already tried in this process
-	compose     func(dir string, env []string, args ...string) (string, error)
+	policyHash   string            // sha256 of the policy file as last read
+	triedFailed  map[string]string // stack path -> failed digest already tried in this process
+	compose      func(dir string, env []string, args ...string) (string, error)
 	now          func() time.Time
 	// prune removes the images a stack moved on from (prune.go), keeping keep.
 	prune func(project string, keep map[string]bool) string
