@@ -106,30 +106,43 @@ button { font: inherit; color: inherit; }
 .eye-crown { fill: var(--text); opacity: 0.85;
   transition: transform 0.35s ease, fill 0.4s, opacity 0.4s; }
 .argus-eye.alarmed .eye-crown { transform: translateY(-2px); fill: var(--down); opacity: 1; }
-.eye-drop { fill: var(--accent); opacity: 0.85; transition: fill 0.4s; }
-.argus-eye.alarmed .eye-drop { fill: var(--down); }
+.argus-eye.mad .eye-crown { transform: translateY(1px); }
+.eye-ray { transform-box: view-box; transition: transform 0.35s ease; }
+.eye-ray-c { transform-origin: 100px 75px; }
+.eye-ray-l { transform-origin: 83px 78px; }
+.eye-ray-r { transform-origin: 117px 78px; }
+.argus-eye.mad .eye-ray-c { transform: translateY(3px) scaleY(1.08); }
+.argus-eye.mad .eye-ray-l { transform: rotate(20deg) translate(2px, 3px); }
+.argus-eye.mad .eye-ray-r { transform: rotate(-20deg) translate(-2px, 3px); }
+.eye-scowl { fill: none; stroke: var(--down); stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: miter;
+  opacity: 0; transition: opacity 0.35s ease; }
+.argus-eye.mad .eye-scowl { opacity: 1; }
 .eye-ball { transform-box: view-box; transform-origin: 100px 95px; transition: transform 0.07s ease-in; }
 .eye-ball.shut { transform: scaleY(0.05); }
-.eye-well { fill: var(--panel); }
+.eye-well { fill: var(--panel); transition: fill 0.4s; }
+.argus-eye.alarmed .eye-well { fill: color-mix(in srgb, var(--down) 12%, var(--panel)); }
+.argus-eye.mad .eye-well { fill: color-mix(in srgb, var(--down) 20%, var(--panel)); }
 .eye-bevel { fill: none; stroke: color-mix(in srgb, var(--accent) 24%, transparent); stroke-width: 1;
   transition: stroke 0.4s; }
-.argus-eye.alarmed .eye-bevel { stroke: color-mix(in srgb, var(--down) 36%, transparent); }
+.argus-eye.alarmed .eye-bevel { stroke: color-mix(in srgb, var(--down) 52%, transparent); }
 .eye-lid { fill: none; stroke: var(--text); stroke-width: 2.1; stroke-linejoin: miter;
   transition: stroke 0.4s; }
-.argus-eye.alarmed .eye-lid { stroke: color-mix(in srgb, var(--down) 75%, var(--text)); }
+.argus-eye.alarmed .eye-lid { stroke: var(--down); }
 .eye-wings { fill: none; stroke: var(--text); stroke-width: 1.8; stroke-linecap: round;
   transition: stroke 0.4s; }
-.argus-eye.alarmed .eye-wings { stroke: color-mix(in srgb, var(--down) 75%, var(--text)); }
+.argus-eye.alarmed .eye-wings { stroke: var(--down); }
 .eye-iris { transition: transform 0.38s cubic-bezier(0.22, 1, 0.36, 1); }
 .eye-glow { fill: var(--accent); opacity: 0.13; transition: fill 0.4s, opacity 0.4s; }
-.argus-eye.alarmed .eye-glow { fill: var(--down); opacity: 0.22; }
+.argus-eye.alarmed .eye-glow { fill: var(--down); opacity: 0.3; }
+.argus-eye.mad .eye-glow { opacity: 0.4; animation: pulse 1.2s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .argus-eye.mad .eye-glow { animation: none; } }
 .iris { fill: none; stroke: var(--accent); stroke-width: 2.1; transition: stroke 0.4s; }
 .argus-eye.alarmed .iris { stroke: var(--down); }
 .iris-ticks { fill: none; stroke: var(--accent); stroke-width: 1.4; stroke-linecap: round; opacity: 0.7;
   transition: stroke 0.4s; }
-.argus-eye.alarmed .iris-ticks { stroke: var(--down); }
+.argus-eye.alarmed .iris-ticks { stroke: var(--down); opacity: 0.9; }
 .iris-ring { fill: none; stroke: var(--accent); stroke-width: 1; opacity: 0.42; transition: stroke 0.4s; }
-.argus-eye.alarmed .iris-ring { stroke: var(--down); }
+.argus-eye.alarmed .iris-ring { stroke: var(--down); opacity: 0.65; }
 .eye-core { fill: var(--accent); transition: fill 0.4s; }
 .argus-eye.alarmed .eye-core { fill: var(--down); }
 .eye-pin { fill: var(--panel); }
