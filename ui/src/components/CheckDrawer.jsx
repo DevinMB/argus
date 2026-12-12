@@ -8,14 +8,18 @@ import { ago, agoText, ms, siteName, stamp } from "../lib.js";
 function PauseForm({ check, csrf, onDone, onCancel }) {
   const [reason, setReason] = useState("");
   const [until, setUntil] = useState("up");
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const save = async (e) => {
     e.preventDefault();
+    setBusy(true);
+    setError(null);
     try {
       onDone(await send("PUT", `/api/checks/${encodeURIComponent(check.name)}/pause`,
         { reason, until }, csrf));
     } catch (err) {
       setError(err.message);
+      setBusy(false);
     }
   };
   return (
@@ -31,8 +35,8 @@ function PauseForm({ check, csrf, onDone, onCancel }) {
           <small>Stays paused even when it answers; press Resume when you are done.</small></span></label>
       {error && <p className="form-error">{error}</p>}
       <div className="actions">
-        <button className="btn" type="submit">Pause</button>
-        <button className="link-button" type="button" onClick={onCancel}>Cancel</button>
+        <button className="btn" type="submit" disabled={busy}>{busy ? "Pausing…" : "Pause"}</button>
+        <button className="link-button" type="button" disabled={busy} onClick={onCancel}>Cancel</button>
       </div>
     </form>
   );
@@ -43,6 +47,7 @@ function PauseForm({ check, csrf, onDone, onCancel }) {
 // Pausing needs only a session (csrf); changing or removing also needs an editable config (onEdit).
 export default function CheckDrawer({ name, now, sites, csrf, onClose, onEdit, onRemove, onChanged }) {
   const [pausing, setPausing] = useState(false);
+  const [resuming, setResuming] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const [check, setCheck] = useState(null);
   const [error, setError] = useState(null);
@@ -95,12 +100,15 @@ export default function CheckDrawer({ name, now, sites, csrf, onClose, onEdit, o
             {check.last_error && <pre className="err">{check.last_error}</pre>}
             {csrf && check.paused && (
               <div className="actions">
-                <button className="btn" onClick={async () => {
+                <button className="btn" disabled={resuming} onClick={async () => {
+                  setResuming(true);
+                  setError(null);
                   try {
                     setCheck(await send("DELETE", `/api/checks/${encodeURIComponent(name)}/pause`, undefined, csrf));
                     onChanged?.();
                   } catch (e) { setError(e.message); }
-                }}>Resume</button>
+                  setResuming(false);
+                }}>{resuming ? "Resuming…" : "Resume"}</button>
                 {check.probe_status === "down" && check.severity === "critical" && <span className="small">It is down now, so resuming sends you an alert.</span>}
               </div>
             )}
