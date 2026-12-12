@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { acrossSites, attention, backupLabel, failedUnits, guestsNet, installHelp, guestHostName, hostSub, hostTree, patchLabel, bytes, diskTone, hostSentence, sortContainers, errorText, pagingSentence, watcherSentence, jobLine, took, ago, agoText, filterChecks, groupChecks, headline, isPublic, joinList, ringOrder, safeHref, siteName, siteNote, summarize, jobResult, lifecycle, lifecycleHeadline, nextRun, recentMerges, scheduleDay, tidyTitle, httpText, endpoint, duplicates, placeOf, machineOf, advisoryUrl, cvss, hostStatus, hostTone, updatesWaiting, pickedByDefault , companionsSummary, lastSeenOnly, guestTone, gazeAt, wanderGaze, GAZE_REACH } from "./lib.js";
+import { acrossSites, attention, backupLabel, failedUnits, guestsNet, installHelp, guestHostName, hostSub, hostTree, patchLabel, patchNowBlocker, bytes, diskTone, hostSentence, sortContainers, errorText, pagingSentence, watcherSentence, jobLine, took, ago, agoText, filterChecks, groupChecks, headline, isPublic, joinList, ringOrder, safeHref, siteName, siteNote, summarize, jobResult, lifecycle, lifecycleHeadline, nextRun, recentMerges, scheduleDay, tidyTitle, httpText, endpoint, duplicates, placeOf, machineOf, advisoryUrl, cvss, hostStatus, hostTone, updatesWaiting, pickedByDefault , companionsSummary, lastSeenOnly, guestTone, gazeAt, wanderGaze, GAZE_REACH } from "./lib.js";
 
 const c = (name, status, extra = {}) => ({
   name, status, site: "B", group: "apps", target: `http://${name}/`, ...extra,
@@ -504,6 +504,16 @@ it("hosts with security updates are ticked for patching, when they can be patche
   expect(rows.find((r) => r.name === "queued").state).toBe("waiting its turn");
   // Not the Proxmox server, not one already on its way, not one without security updates.
   expect(pickedByDefault(rows)).toEqual(["nas"]);
+});
+
+it("explains why single-host Patch now will be refused before it is pressed", () => {
+  expect(patchNowBlocker({ plan: {}, safety: { ok: true, net: "a recent backup" } })).toBeNull();
+  expect(patchNowBlocker({ plan: { elsewhere: true }, safety: { ok: false } })).toBeNull();
+  expect(patchNowBlocker({ plan: {}, safety: { ok: false, backup: "", net: "none: link a backup" } })).toBe("no recent backup");
+  expect(patchNowBlocker({
+    plan: { backup: "job:bak" },
+    safety: { ok: false, backup: "job:bak", net: "its backup is 12 days old (limit 8)" },
+  })).toBe("its backup is 12 days old (limit 8)");
 });
 
 describe("the eye's gaze", () => {

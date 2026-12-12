@@ -732,6 +732,13 @@ export function cannotPatch(host) {
   return null;
 }
 
+// Why the single-host Patch now button will be refused by the server, or null.
+export function patchNowBlocker(pt) {
+  if (!pt || pt.plan?.elsewhere || pt.safety?.ok) return null;
+  if (pt.safety?.backup || pt.plan?.backup) return pt.safety.net || "no recent backup";
+  return "no recent backup";
+}
+
 // Every host with updates waiting, the ones with security updates first. Each
 // row says whether it can be patched now, and whether it is already on its way.
 export function updatesWaiting(hosts) {
