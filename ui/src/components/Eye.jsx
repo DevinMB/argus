@@ -1,13 +1,15 @@
 import { useEffect, useId, useState } from "react";
 import { gazeAt, wanderGaze } from "../lib.js";
 
-// Argus Panoptes, the watchman with a hundred eyes, drawn the way Greek vase
-// painters drew eyes: an almond with a flick at each corner, a ringed iris and a
-// brow. While everything is up it looks around and blinks now and then. When a
-// check goes down it looks at that check's red tick; with several, it blinks and
-// looks from one to the next. With reduced motion it holds still.
-const ALMOND = "M62 100 Q100 71 138 100 Q100 127 62 100 Z";
-const BLINK = 150; // ms the lid stays shut
+// Argus Panoptes, the watchman with a hundred eyes, drawn as a carved sentinel
+// crest: a dark geometric almond, three tapered crown rays above, a teardrop
+// pendant below, and a glowing reticle core. While everything is up it scans
+// calmly and blinks now and then. When a check goes down it turns red and locks
+// onto that check's tick; with several, it blinks from one to the next. With
+// reduced motion it holds still.
+const ALMOND = "M58 95 Q100 66 142 95 Q100 124 58 95 Z";
+const BEVEL = "M66 95 Q100 73 134 95 Q100 117 66 95 Z";
+const BLINK = 140; // ms the shutter stays shut
 
 function stillPreferred() {
   return typeof window !== "undefined" && !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
@@ -30,7 +32,7 @@ export default function Eye({ angles }) {
       const id = setTimeout(() => { timers.delete(id); fn(); }, ms);
       timers.add(id);
     };
-    // Shut, move while shut if asked, open again.
+    // Close, shift gaze while shut if asked, open again.
     const blink = (whileShut) => {
       setShut(true);
       later(BLINK / 2, () => whileShut?.());
@@ -41,17 +43,16 @@ export default function Eye({ angles }) {
       if (angles.length > 1) {
         const next = angles[i++ % angles.length];
         blink(() => setLook(gazeAt(next)));
-        later(1700, gaze);
+        later(1800, gaze);
       } else if (angles.length === 1) {
-        // Stares at it, with a small twitch now and then so it reads as alive.
-        setLook(gazeAt(angles[0], i++ % 4 === 3 ? 0.75 : 1));
-        later(1500, gaze);
+        // Steady lock on the down tick.
+        setLook(gazeAt(angles[0], 0.95));
       } else {
         setLook(wanderGaze(Math.random));
-        later(1300 + Math.random() * 2700, gaze);
+        later(1800 + Math.random() * 2800, gaze);
       }
     };
-    const blinks = () => later(2600 + Math.random() * 4400, () => { blink(); blinks(); });
+    const blinks = () => later(3200 + Math.random() * 4800, () => { blink(); blinks(); });
     gaze();
     if (angles.length < 2) blinks();
     return () => timers.forEach(clearTimeout);
@@ -60,20 +61,28 @@ export default function Eye({ angles }) {
   const alarmed = angles.length > 0;
   return (
     <g className={`argus-eye${alarmed ? " alarmed" : ""}`} aria-hidden="true">
-      <path className="eye-brow" d="M64 83 Q100 58 136 83" />
+      <g className="eye-crown">
+        <path d="M100 58 L97.5 75.5 L102.5 75.5 Z" />
+        <path d="M71.5 64.5 L81.5 79.5 L86 76.5 Z" />
+        <path d="M128.5 64.5 L118.5 79.5 L114 76.5 Z" />
+      </g>
+      <path className="eye-drop" d="M100 114 L103.5 121.3 A3.8 3.8 0 1 1 96.5 121.3 Z" />
       <g className={`eye-ball${shut ? " shut" : ""}`}>
         <defs><clipPath id={clip}><path d={ALMOND} /></clipPath></defs>
-        <path className="eye-white" d={ALMOND} />
+        <path className="eye-well" d={ALMOND} />
+        <path className="eye-bevel" d={BEVEL} />
         <g clipPath={`url(#${clip})`}>
           <g className="eye-iris" style={{ transform: `translate(${look.x}px, ${look.y}px)` }}>
-            <circle className="iris" cx="100" cy="100" r="13" />
-            <circle className="iris-ring" cx="100" cy="100" r="9" />
-            <circle className="pupil" cx="100" cy="100" r="5.2" />
-            <circle className="glint" cx="103.5" cy="96" r="1.9" />
+            <circle className="eye-glow" cx="100" cy="95" r="16.5" />
+            <circle className="iris" cx="100" cy="95" r="12" />
+            <path className="iris-ticks" d="M100 79.5 L100 83.5 M100 106.5 L100 110.5 M84.5 95 L88.5 95 M111.5 95 L115.5 95" />
+            <circle className="iris-ring" cx="100" cy="95" r="7.5" />
+            <path className="eye-core" d="M100 89 L105.5 95 L100 101 L94.5 95 Z" />
+            <circle className="eye-pin" cx="100" cy="95" r="1.6" />
           </g>
         </g>
         <path className="eye-lid" d={ALMOND} />
-        <path className="eye-flick" d="M62 100 L54 102 M138 100 L148 95" />
+        <path className="eye-wings" d="M52 95 L58 95 M142 95 L148 95" />
       </g>
     </g>
   );
