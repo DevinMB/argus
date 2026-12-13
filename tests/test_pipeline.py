@@ -51,7 +51,8 @@ def test_a_fresh_repo_gets_one_job_per_dockerfile_and_a_weekly_cache():
     ci = p.files[".github/workflows/ci.yml"]
     assert ci.startswith(pipeline.MARK + f"{pipeline.VERSION})")
     doc = yaml.safe_load(ci)
-    assert set(doc["jobs"]) == {"backend", "frontend", "gate", "retry"}
+    assert set(doc["jobs"]) == {"backend", "backend-push", "frontend", "frontend-push",
+                                "gate", "retry"}
     assert doc["jobs"]["gate"]["needs"] == ["backend", "frontend"]
     assert doc[True]["push"]["branches"] == ["trunk"]
     build = next(s for s in doc["jobs"]["backend"]["steps"] if s.get("name") == "Build")
@@ -79,8 +80,8 @@ def test_a_shared_workflow_caller_keeps_its_image_names_and_settings():
         ("web", "ghcr.io/devinmb/bouy-lab-frontend", "frontend", "", False, "beta")]
     doc = yaml.safe_load(p.files[".github/workflows/ci.yml"])
     assert doc[True]["push"]["branches"] == ["main", "beta"]
-    push = next(s for s in doc["jobs"]["web"]["steps"] if s.get("name") == "Push to GHCR")
-    assert push["if"].startswith("github.ref == 'refs/heads/beta'")
+    assert doc["jobs"]["web-push"]["if"].startswith("github.ref == 'refs/heads/beta'")
+    assert doc["jobs"]["web-push"]["needs"] == ["web"]
     tests = next(s for s in doc["jobs"]["backend"]["steps"]
                  if s.get("name") == "Tests (inside the image)")
     assert tests["env"]["TEST_COMMAND"] == "python -m pytest -q"
@@ -115,17 +116,22 @@ def test_the_kind_of_a_ci_file():
 
 
 def test_each_job_holds_only_the_token_it_needs():
-    # Version 3 (security review, 2026-11-18): the jobs that build a pull request's
-    # code can push images and nothing else; only the gate, which runs none of it,
-    # can merge; checkout leaves no token in .git for a build to read.
+    # Version 5: build/test jobs hold contents:read only; separate *-push jobs
+    # hold packages:write on non-PR pushes; only the gate can merge; checkout
+    # leaves no token in .git for a build to read.
     p = pipeline.plan("ann", "shop", "main", PATHS, TEXTS, None, False)
     doc = yaml.safe_load(p.files[".github/workflows/ci.yml"])
     assert doc["permissions"] == {"contents": "read"}
     for job in ("backend", "frontend"):
-        assert doc["jobs"][job]["permissions"] == {"contents": "read", "packages": "write"}
+        assert doc["jobs"][job]["permissions"] == {"contents": "read"}
+        assert doc["jobs"][f"{job}-push"]["permissions"] == {
+            "contents": "read", "packages": "write"}
         checkout = doc["jobs"][job]["steps"][0]
         assert checkout["uses"].startswith("actions/checkout@")
         assert checkout["with"] == {"persist-credentials": False}
+    smoke = next(s for s in doc["jobs"]["backend"]["steps"]
+                 if s.get("name") == "Smoke (healthcheck)")
+    assert "--cap-drop ALL --security-opt no-new-privileges" in smoke["run"]
     assert doc["jobs"]["gate"]["permissions"] == {
         "contents": "write", "pull-requests": "write", "actions": "write"}
     dep = yaml.safe_load(p.files[".github/dependabot.yml"])
@@ -308,6 +314,7 @@ def test_the_gate_merges_whatever_way_the_repo_allows_and_retries_a_moving_main(
     step = next(s for s in doc["jobs"]["gate"]["steps"] if s.get("name", "").startswith("Merge"))
     run = step["run"]
     assert "for how in squash merge rebase" in run and "not allowed" in run
+    assert "--match-head-commit \"$HEAD_SHA\"" in run
     assert "for try in 1 2 3 4 5 6" in run and 'exit 1' in run
     assert "--merge --delete-branch" not in run
 
@@ -334,25 +341,33 @@ def test_a_failed_update_built_on_an_older_main_tries_once_more():
             assert "${{" not in step.get("run", "")
 
 
-@pytest.mark.parametrize("commits,title,kind", [
-    ("", "Update certifi requirement from >=2026.10.23 to >=2026.11.20", "minor"),
-    ("", "Bump recharts from 2.15.4 to 3.11.0 in /frontend", "major"),
-    ("", "Bump foo from 1.2.3 to 1.2.4", "patch"),
-    ("", "Bump zookeeper from 3.6 to 3.6.4", "patch"),
-    ("version-update:semver-minor\nversion-update:semver-patch", "Bump the updates group", "minor"),
-    ("version-update:semver-patch\nversion-update:semver-major", "Bump the updates group", "major"),
-    ("", "Bump the updates group with 3 updates", ""),
+@pytest.mark.parametrize("commits,title,kind,other", [
+    ("", "Update certifi requirement from >=2026.10.23 to >=2026.11.20", "minor", "0"),
+    ("", "Bump recharts from 2.15.4 to 3.11.0 in /frontend", "major", "0"),
+    ("", "Bump pre from 0.2.1 to 0.3.0", "major", "0"),
+    ("", "Bump foo from 1.2.3 to 1.2.4", "patch", "0"),
+    ("", "Bump zookeeper from 3.6 to 3.6.4", "patch", "0"),
+    ("version-update:semver-minor\nversion-update:semver-patch",
+     "Bump the updates group", "minor", "0"),
+    ("version-update:semver-patch\nversion-update:semver-major",
+     "Bump the updates group", "major", "0"),
+    ("", "Bump the updates group with 3 updates", "", "0"),
+    ("version-update:semver-patch", "Bump foo from 1.2.3 to 1.2.4", "", "1"),
 ])
-def test_the_gate_reads_the_kind_of_update_as_fetch_metadata_does(tmp_path, commits, title, kind):
+def test_the_gate_reads_the_kind_of_update_as_fetch_metadata_does(
+        tmp_path, commits, title, kind, other):
     p = pipeline.plan("ann", "shop", "main", PATHS, TEXTS, None, False)
     script = yaml.safe_load(p.files[".github/workflows/ci.yml"])["jobs"]["gate"]["steps"][0]["run"]
     gh = tmp_path / "gh"
-    gh.write_text('#!/bin/bash\ncase "$*" in\n  *"/commits"*) printf \'%s\\n\' "$FAKE_COMMITS" ;;\n'
-                  '  *"pulls?head="*) echo 7 ;;\n  *"/pulls/7"*) echo "$FAKE_TITLE" ;;\nesac\n')
+    gh.write_text('#!/bin/bash\ncase "$*" in\n'
+                  '  *"/commits"*"length"*) echo "$FAKE_OTHER" ;;\n'
+                  '  *"/commits"*) printf \'%s\\n\' "$FAKE_COMMITS" ;;\n'
+                  '  *"/pulls"*"-f head="*) echo 7 ;;\n'
+                  '  *"/pulls/7"*) echo "$FAKE_TITLE" ;;\nesac\n')
     gh.chmod(0o755)
     out = tmp_path / "out"
     env = {"PATH": f"{tmp_path}:/usr/bin:/bin", "GITHUB_REPOSITORY": "ann/shop",
            "BRANCH": "dependabot/x", "GITHUB_OUTPUT": str(out),
-           "FAKE_COMMITS": commits, "FAKE_TITLE": title}
+           "FAKE_COMMITS": commits, "FAKE_TITLE": title, "FAKE_OTHER": other}
     subprocess.run(["bash", "-c", script], env=env, check=True, capture_output=True)
     assert f"kind={kind}\n" in out.read_text() and "pr=7\n" in out.read_text()
