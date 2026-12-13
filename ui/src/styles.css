@@ -196,6 +196,8 @@ button { font: inherit; color: inherit; }
   display: flex; gap: 14px; align-items: center; padding: 18px 28px 0 0; margin-right: 28px;
   min-width: 190px;
 }
+.meter-link { text-decoration: none; border-radius: 8px; transition: opacity 0.15s; }
+.meter-link:hover .meter-label { text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 3px; }
 .meter-ring { width: 46px; height: 46px; transform: rotate(0deg); }
 .meter-track { fill: none; stroke: var(--line); stroke-width: 2.4; }
 .meter-arc { fill: none; stroke-width: 2.4; stroke-linecap: round; transition: stroke-dasharray 0.6s; }
@@ -213,12 +215,16 @@ button { font: inherit; color: inherit; }
 .quiet { margin: 0; color: var(--muted); }
 .quiet::before { content: "●"; color: var(--up); margin-right: 10px; font-size: 10px; vertical-align: 2px; }
 .attn {
-  width: 100%; display: grid; grid-template-columns: auto auto auto 1fr auto; gap: 12px;
+  width: 100%; display: grid; grid-template-columns: auto auto auto auto 1fr auto; gap: 12px;
   align-items: center; text-align: left; background: none; border: 0; padding: 6px 8px;
-  border-radius: 6px; cursor: pointer;
+  border-radius: 6px; cursor: pointer; text-decoration: none; color: inherit;
 }
 .attn:hover { background: var(--raise); }
 .attn .muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.attn-kind {
+  font: 600 10px/1 var(--mono); letter-spacing: 0.08em; text-transform: uppercase;
+  padding: 3px 6px; border: 1px solid var(--line-strong); border-radius: 4px; color: var(--muted);
+}
 
 /* filters */
 .toolbar { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 24px 0 8px; }
@@ -496,7 +502,7 @@ button.crow:hover { background: var(--panel); }
   .eye, .ring { width: 260px; height: 260px; }
   .hide-sm { display: none; }
   .attn { grid-template-columns: auto auto auto 1fr; }
-  .attn > :last-child { display: none; }
+  .attn-kind, .attn > :last-child { display: none; }
   .foot-note { margin-left: 0; flex-basis: 100%; }
   .tabs { margin-left: 0; }
   .updates-head { padding-top: 28px; }

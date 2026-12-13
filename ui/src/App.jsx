@@ -22,7 +22,7 @@ import Ring from "./components/Ring.jsx";
 import Updates from "./components/Updates.jsx";
 import { NoteButton } from "./components/Diary.jsx";
 import { setDiary, watchErrors, watchPages } from "./diary.js";
-import { acrossSites, ago, agoText, byStatus, duplicates, filterChecks, groupChecks, headline, lifecycle, siteName, siteNote, summarize } from "./lib.js";
+import { acrossSites, ago, agoText, duplicates, filterChecks, groupChecks, hostNeedsAction, hostsSummary, lifecycle, overviewHeadline, overviewIssues, siteName, siteNote, summarize, updatesSummary } from "./lib.js";
 
 const GROUP_BY = [["host", "By host"], ["group", "Your groups"]];
 const STATUS_FILTERS = [["all", "All"], ["problems", "Problems"], ["up", "Up"], ["paused", "Paused"]];
@@ -112,7 +112,7 @@ export default function App() {
   // Name the browser tab after what it shows, so several Argus tabs tell apart.
   useEffect(() => {
     const host = view === "hosts" && new URLSearchParams(window.location.hash.split("?")[1] ?? "").get("host");
-    const page = { checks: "Checks", updates: "Updates", hosts: "Hosts", alerts: "Alerts", account: "Settings",
+    const page = { checks: "Overview", updates: "Updates", hosts: "Hosts", alerts: "Alerts", account: "Settings",
                    github: "GitHub", config: "Config", deploy: "Deploy from git", leave: "Leave Argus" }[view];
     document.title = [host || (view === "updates" && focus) || page, "Argus"].filter(Boolean).join(" · ");
   });
@@ -147,10 +147,13 @@ export default function App() {
   // Server time, advanced locally between refreshes, so ages use Argus's clock.
   const now = data ? data.info.now + (Date.now() - fetchedAt) / 1000 : Date.now() / 1000;
   const sum = useMemo(() => summarize(checks), [checks]);
-  const problems = useMemo(
-    () => checks.filter((c) => c.status === "down" || c.status === "failing").sort(byStatus),
-    [checks],
+  const companions = data?.companions?.companions ?? [];
+  const issues = useMemo(
+    () => overviewIssues({ checks, companions, updates: data?.updates }),
+    [checks, companions, data?.updates],
   );
+  const hostSum = useMemo(() => hostsSummary(companions), [companions]);
+  const updSum = useMemo(() => updatesSummary(data?.updates), [data?.updates]);
   const shown = useMemo(() => filterChecks(checks, { status, site, q, sites }), [checks, status, site, q, sites]);
   const siteSum = (s) => summarize(checks.filter((c) => c.site === s));
   // A paused check alerts nobody, so it is not among them.
@@ -163,7 +166,7 @@ export default function App() {
   const notUpdated = data && !error && behindBy > 90;
   const needYou = (data?.updates?.repos ?? []).filter((r) => lifecycle(r).you).length;
   const alertsUnset = data?.info.alerts && !data.info.alerts.ready;
-  const quietHosts = (data?.companions?.companions ?? []).filter((h) => h.status === "quiet").length;
+  const hostAttention = companions.filter(hostNeedsAction).length;
   const locked = session?.view_requires_login && !session.signed_in;
   const settingsView = ["alerts", "account", "github", "config"].includes(view);
   // Editing checks: the form, and whether this config can be edited here at all.
@@ -231,12 +234,12 @@ export default function App() {
           <span>ARGUS</span>
         </a>
         <nav className="tabs" aria-label="View">
-          <a href="#" aria-current={view === "checks" ? "page" : undefined}>Checks</a>
+          <a href="#" aria-current={view === "checks" ? "page" : undefined}>Overview</a>
           <a href="#/updates" aria-current={view === "updates" ? "page" : undefined}>
             Updates{needYou > 0 && <span className="tab-badge">{needYou}</span>}
           </a>
           <a href="#/hosts" aria-current={view === "hosts" ? "page" : undefined}>
-            Hosts{quietHosts > 0 && <span className="tab-badge" title="Hosts that stopped reporting">{quietHosts}</span>}
+            Hosts{hostAttention > 0 && <span className="tab-badge" title="Hosts needing attention (quiet, urgent CVEs, failed deploys or disks)">{hostAttention}</span>}
           </a>
           <a href="#/alerts" aria-current={view === "alerts" ? "page" : undefined}>
             Alerts{alertsUnset && <span className="tab-badge" title="Nothing sends alerts yet">!</span>}
@@ -327,7 +330,7 @@ export default function App() {
                     caption={sum.down ? `${sum.down} down` : `${sum.up}/${sum.total} up`} />
             </div>
             <div className="hero-side">
-              <h1>{headline(sum, summarize(critical))}</h1>
+              <h1>{overviewHeadline(sum, summarize(critical), issues)}</h1>
               {checks.length ? (
                 <p className="lede">
                   {checks.length} check{checks.length === 1 ? "" : "s"} in {groupChecks(checks).length} group{groupChecks(checks).length === 1 ? "" : "s"}, every
@@ -351,6 +354,14 @@ export default function App() {
                                 tone={ss.down ? "down" : ss.failing ? "failing" : "up"}
                                 sub={siteNote(ss)} />;
                 })}
+                {hostSum.total > 0 && (
+                  <Meter label="Hosts" value={hostSum.ok} total={hostSum.total}
+                         tone={hostSum.tone} sub={hostSum.sub} href={hostSum.href} />
+                )}
+                {updSum.total > 0 && (
+                  <Meter label="Updates" value={updSum.ok} total={updSum.total}
+                         tone={updSum.tone} sub={updSum.sub} href={updSum.href} />
+                )}
                 {checks.length > 0 && <Meter label="Alerts you if down" value={critical.filter((c) => c.status === "up").length}
                        total={critical.length} tone={critical.length || pausedCritical ? "accent" : "failing"}
                        sub={critical.length ? `checks that alert you are up${pausedCritical ? `, ${pausedCritical} paused` : ""}`
@@ -359,8 +370,8 @@ export default function App() {
             </div>
           </section>
 
-          {checks.length > 0 && <section className="attention" aria-live="polite">
-            {problems.length === 0 && critical.length === 0 && !pausedCritical ? (
+          {(checks.length > 0 || issues.length > 0) && <section className="attention" aria-live="polite">
+            {issues.length === 0 && checks.length > 0 && critical.length === 0 && !pausedCritical ? (
               // Every check is dashboard only: a down service would only show here,
               // and a new user had no way to tell (the fresh install's 26 checks).
               <p className="quiet st-failing">
@@ -368,21 +379,29 @@ export default function App() {
                 service goes down, it only shows on this page. Open the ones you or others use and set <strong>When it is
                 down</strong> to <strong>Alert me</strong>.
               </p>
-            ) : problems.length === 0 ? (
+            ) : issues.length === 0 ? (
               <p className="quiet">Nothing needs attention.</p>
             ) : (
               <ul>
-                {problems.map((c) => (
-                  <li key={c.name}>
-                    <button className="attn" onClick={() => select(c.name)}>
-                      <span className={`dot dot-${c.status}`} />
-                      <strong>{c.name}</strong>
-                      <span className={`st-${c.status}`}>{c.status}</span>
-                      <span className="muted">{c.last_error}</span>
-                      <span className="muted">{ago(now - c.last_change)}</span>
-                    </button>
-                  </li>
-                ))}
+                {issues.map((item) => {
+                  const body = (
+                    <>
+                      <span className={`dot dot-${item.tone}`} />
+                      <span className="attn-kind">{item.kind}</span>
+                      <strong>{item.title}</strong>
+                      <span className={`st-${item.tone}`}>{item.status}</span>
+                      <span className="muted">{item.detail}</span>
+                      <span className="muted">{item.at ? ago(now - item.at) : "→"}</span>
+                    </>
+                  );
+                  return (
+                    <li key={item.key}>
+                      {item.check
+                        ? <button className="attn" onClick={() => select(item.check)}>{body}</button>
+                        : <a className="attn" href={item.href}>{body}</a>}
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </section>}
