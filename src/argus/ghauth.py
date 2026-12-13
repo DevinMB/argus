@@ -122,6 +122,7 @@ class AppCredentials:
         self._key = serialization.load_pem_private_key(pem.encode(), password=None)
         self._tokens: dict[int, tuple[str, float]] = {}  # installation id -> (token, expires)
         self.installations: list[dict] = []  # {id, account, url, selection}
+        self._inst_perms: dict[int, dict[str, str]] = {}  # installation id -> granted permissions
         self._listed = 0.0
 
     def jwt(self) -> str:
@@ -140,12 +141,14 @@ class AppCredentials:
             r.raise_for_status()
             # What the owner granted, so the GitHub page can say when the app may
             # write: only Add or Update the pipeline needs that.
+            raw = r.json()
+            self._inst_perms = {i["id"]: (i.get("permissions") or {}) for i in raw}
             self.installations = [{"id": i["id"], "account": i["account"]["login"],
                                    "url": i["html_url"], "selection": i["repository_selection"],
                                    "writes": sorted(
                                        k for k, v in (i.get("permissions") or {}).items()
                                        if v in ("write", "admin") and k in PIPELINE_WRITE)}
-                                  for i in r.json()]
+                                  for i in raw]
             self._listed = self.clock()
         return self.installations
 
@@ -153,8 +156,15 @@ class AppCredentials:
         tok = self._tokens.get(iid)
         if tok and tok[1] - self.clock() > 300:
             return tok[0]
+        # Downgrade routine polling tokens to read-only even when the App has
+        # write permissions granted for pipeline PRs.
+        granted = self._inst_perms.get(iid) or {}
+        read_perms = {k: "read" for k, v in granted.items()
+                      if k in PERMISSIONS and v in ("read", "write", "admin")}
+        kw = {"json": {"permissions": read_perms}} if read_perms else {}
         r = await self.client.post(f"{API}/app/installations/{iid}/access_tokens",
-                                   headers={**HEADERS, "Authorization": f"Bearer {self.jwt()}"})
+                                   headers={**HEADERS, "Authorization": f"Bearer {self.jwt()}"},
+                                   **kw)
         r.raise_for_status()
         # GitHub's tokens last an hour; renew five minutes early, by our clock.
         self._tokens[iid] = (r.json()["token"], self.clock() + 3600)

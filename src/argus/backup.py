@@ -28,6 +28,9 @@ from argus.settings import Settings
 FORMAT = "argus-export-v1"
 TAKEN = "export.taken_at"
 N, R, P = 2**15, 8, 1
+MIN_N, MAX_N = 2**14, 2**18
+MAX_R, MAX_P = 16, 4
+ALLOWED_TLS = {"tls.crt", "tls.key"}
 COMPANION_COLS = ("id", "name", "token_hash", "enrolled", "address", "read_only")
 # Never carried over: what only made sense on the old install.
 SKIP = {"github.manifest_state", "github.connect_error", TAKEN}
@@ -63,44 +66,95 @@ def export(settings: Settings, data_dir: Path, passphrase: str) -> bytes:
                        "nonce": b64(nonce), "data": b64(sealed)}, indent=1).encode()
 
 
+def _valid_kdf(kdf: dict) -> tuple[bytes, int, int, int]:
+    if not isinstance(kdf, dict) or kdf.get("name") != "scrypt":
+        raise BackupError("this is not an Argus export")
+    n, r, p = kdf.get("n"), kdf.get("r"), kdf.get("p")
+    if (not isinstance(n, int) or isinstance(n, bool) or n < MIN_N or n > MAX_N
+            or (n & (n - 1)) != 0):
+        raise BackupError("this export has unsupported key parameters")
+    if not isinstance(r, int) or isinstance(r, bool) or not 1 <= r <= MAX_R:
+        raise BackupError("this export has unsupported key parameters")
+    if not isinstance(p, int) or isinstance(p, bool) or not 1 <= p <= MAX_P:
+        raise BackupError("this export has unsupported key parameters")
+    salt = base64.b64decode(kdf["salt"])
+    if not 16 <= len(salt) <= 64:
+        raise BackupError("this is not an Argus export")
+    return salt, n, r, p
+
+
 def restore(settings: Settings, data_dir: Path, blob: bytes, passphrase: str) -> dict:
     try:
         f = json.loads(blob)
-        assert f["format"] == FORMAT and f["kdf"]["name"] == "scrypt"
-        kdf = f["kdf"]
-        key = _key(passphrase, base64.b64decode(kdf["salt"]), kdf["n"], kdf["r"], kdf["p"])
-        plain = json.loads(AESGCM(key).decrypt(base64.b64decode(f["nonce"]),
-                                               base64.b64decode(f["data"]), FORMAT.encode()))
+        if not isinstance(f, dict) or f.get("format") != FORMAT:
+            raise BackupError("this is not an Argus export")
+        salt, n, r, p = _valid_kdf(f["kdf"])
+        nonce = base64.b64decode(f["nonce"])
+        if len(nonce) != 12:
+            raise BackupError("this is not an Argus export")
+        key = _key(passphrase, salt, n, r, p)
+        plain = json.loads(AESGCM(key).decrypt(nonce, base64.b64decode(f["data"]), FORMAT.encode()))
+    except BackupError:
+        raise
     except InvalidTag:
         raise BackupError("wrong passphrase, or the file was changed") from None
-    except (ValueError, KeyError, TypeError, AssertionError):
+    except (ValueError, KeyError, TypeError):
         raise BackupError("this is not an Argus export") from None
+    if (not isinstance(plain, dict) or not isinstance(plain.get("settings"), dict)
+            or not isinstance(plain.get("secrets"), dict)
+            or not isinstance(plain.get("companions"), list)
+            or not isinstance(plain.get("tls"), dict)
+            or not isinstance(plain.get("pauses", []), list)):
+        raise BackupError("this export is damaged")
+    tls_files: dict[str, str] = {}
+    for name, text in plain["tls"].items():
+        if name not in ALLOWED_TLS or not isinstance(text, str):
+            raise BackupError("this export contains an unexpected TLS file")
+        tls_files[name] = text
+    # Validate companion and pause rows before mutating anything.
+    comp_rows = []
+    for c in plain["companions"]:
+        if not isinstance(c, dict) or any(k not in c for k in COMPANION_COLS):
+            raise BackupError("this export is damaged")
+        comp_rows.append((tuple(c[k] for k in COMPANION_COLS), c.get("ignored"), c["id"]))
+    pause_rows = []
+    for pa in plain.get("pauses", []):
+        if not isinstance(pa, dict):
+            raise BackupError("this export is damaged")
+        try:
+            pause_rows.append((pa["name"], pa["reason"], pa["since"], pa["until"], pa["seen_down"]))
+        except KeyError:
+            raise BackupError("this export is damaged") from None
+    sealed_secrets = []
+    for k, v in plain["secrets"].items():
+        if not isinstance(k, str):
+            raise BackupError("this export is damaged")
+        if v:
+            nonce = os.urandom(12)
+            sealed = nonce + settings._aead.encrypt(nonce, str(v).encode(), k.encode())
+            sealed_secrets.append((k, base64.b64encode(sealed).decode()))
     db = settings.db
     with db:
         db.execute("DELETE FROM settings")
         db.execute("DELETE FROM secrets")
         db.execute("DELETE FROM companions")
         db.execute("DELETE FROM sessions")
-    for k, v in plain["settings"].items():
-        settings.set(k, v)
-    for k, v in plain["secrets"].items():
-        settings.set_secret(k, v)
-    with db:
-        for c in plain["companions"]:
+        for k, v in plain["settings"].items():
+            if v is not None:
+                db.execute("INSERT OR REPLACE INTO settings VALUES (?, ?)", (k, json.dumps(v)))
+        for k, sealed in sealed_secrets:
+            db.execute("INSERT OR REPLACE INTO secrets VALUES (?, ?)", (k, sealed))
+        for vals, ignored, cid in comp_rows:
             db.execute(f"INSERT INTO companions ({', '.join(COMPANION_COLS)}) VALUES "
-                       f"({', '.join('?' * len(COMPANION_COLS))})",
-                       tuple(c[k] for k in COMPANION_COLS))
-            if "ignored" in c:  # older exports have none
-                db.execute("UPDATE companions SET ignored = ? WHERE id = ?",
-                           (c["ignored"], c["id"]))
-        # Older exports have none.
+                       f"({', '.join('?' * len(COMPANION_COLS))})", vals)
+            if ignored is not None:  # older exports have none
+                db.execute("UPDATE companions SET ignored = ? WHERE id = ?", (ignored, cid))
         if "pauses" in plain:
             db.execute("DELETE FROM pauses")
-        for p in plain.get("pauses", []):
-            db.execute("INSERT INTO pauses VALUES (?, ?, ?, ?, ?)",
-                       (p["name"], p["reason"], p["since"], p["until"], p["seen_down"]))
+        for prow in pause_rows:
+            db.execute("INSERT INTO pauses VALUES (?, ?, ?, ?, ?)", prow)
     restart = False
-    for name, text in plain["tls"].items():
+    for name, text in tls_files.items():
         path = data_dir / name
         if not path.exists() or path.read_text() != text:
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)

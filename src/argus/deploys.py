@@ -58,6 +58,8 @@ updates:
     directories: ["/sites/**"]
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
 """
 BUMP_GRACE = 1800  # seconds after a green build before a missing bump is a failure
 SECRETS = "stack.env."  # + stack path: secret JSON {KEY: value}
@@ -68,11 +70,17 @@ ENV_KEY = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
 
 
 def env_text(env: dict[str, str]) -> str:
-    """A .env compose reads as-is: values single-quoted, so $ and # stay literal."""
+    """A .env compose reads as-is: values single-quoted, so $ and # stay literal.
+    Values containing single quotes use double quotes with \\, \", $ and newlines escaped."""
     lines = []
     for k in sorted(env):
-        v = env[k].replace("\n", "\\n")
-        lines.append(f"{k}='{v}'" if "'" not in v else f'{k}="{v}"')
+        v = env[k].replace("\r", "")
+        if "'" not in v and "\n" not in v:
+            lines.append(f"{k}='{v}'")
+        else:
+            esc = (v.replace("\\", "\\\\").replace('"', '\\"')
+                   .replace("$", "\\$").replace("\n", "\\n"))
+            lines.append(f'{k}="{esc}"')
     return "".join(line + "\n" for line in lines)
 
 

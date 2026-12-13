@@ -57,7 +57,8 @@ class Check(BaseModel):
             host, sep, port = self.target.rpartition(":")
             if not sep or not host or not port.isdigit() or not 0 < int(port) < 65536:
                 raise ValueError(f"{self.name}: tcp target must be host:port")
-        elif any(c in self.target for c in "/: "):
+        elif (not self.target or self.target.startswith("-")
+              or any(c in self.target for c in "/: \t\r\n")):
             raise ValueError(f"{self.name}: ping target must be a bare host")
         return self
 

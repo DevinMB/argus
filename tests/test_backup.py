@@ -57,10 +57,15 @@ def test_an_export_carries_secrets_hosts_and_the_signing_key_to_a_new_install(pa
     caplog.clear()
     with install(tmp_path / "new", prober, caplog) as new:
         ncsrf = {"X-CSRF-Token": sign_up(new, caplog)["csrf"]}
-        bad = new.post("/api/import", headers=ncsrf, json={"data": blob, "passphrase": "nope"})
+        wrong_pw = new.post("/api/import", headers=ncsrf, json={
+            "password": "wrong password!", "data": blob, "passphrase": "a long passphrase"})
+        assert wrong_pw.status_code == 403
+        bad = new.post("/api/import", headers=ncsrf, json={
+            "password": PASSWORD, "data": blob, "passphrase": "nope"})
         assert bad.status_code == 400 and "wrong passphrase" in bad.json()["detail"]
         out = new.post("/api/import", headers=ncsrf,
-                       json={"data": blob, "passphrase": "a long passphrase"}).json()
+                       json={"password": PASSWORD, "data": blob,
+                             "passphrase": "a long passphrase"}).json()
         assert out == {"hosts": 1, "secrets": 2, "restart": True, "signed_out": True}
         assert new.app.state.settings.secret(TOKEN) == BOT
         assert (tmp_path / "new" / "tls.key").read_text() == TLS_KEY
@@ -79,4 +84,43 @@ def test_export_and_import_are_admin_writes(pair):
     old, csrf, *_ = pair
     assert old.post("/api/export", json={"password": PASSWORD,
                                          "passphrase": "a long passphrase"}).status_code == 403
-    assert old.post("/api/import", json={"data": "{}", "passphrase": "x"}).status_code == 403
+    assert old.post("/api/import", json={"password": PASSWORD,
+                                         "data": "{}", "passphrase": "x"}).status_code == 403
+
+
+def test_restore_rejects_bad_kdf_and_unexpected_tls_names(pair):
+    import base64
+    import os
+
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    from argus import backup
+
+    old, csrf, tmp_path, *_ = pair
+    r = old.post("/api/export", headers=csrf, json={
+        "password": PASSWORD, "passphrase": "a long passphrase"})
+    obj = json.loads(r.text)
+    obj["kdf"]["n"] = 2**24
+    bad_kdf = old.post("/api/import", headers=csrf, json={
+        "password": PASSWORD, "data": json.dumps(obj), "passphrase": "a long passphrase"})
+    assert bad_kdf.status_code == 400 and "key parameters" in bad_kdf.json()["detail"]
+
+    # Craft a validly encrypted payload containing a disallowed tls filename;
+    # existing settings must remain intact (atomic validation before wipe).
+    salt, nonce = os.urandom(16), os.urandom(12)
+    plain = {"settings": {}, "secrets": {}, "companions": [], "pauses": [],
+             "tls": {"../escape": "bad"}}
+    sealed = AESGCM(backup._key("a long passphrase", salt)).encrypt(
+        nonce, json.dumps(plain).encode(), backup.FORMAT.encode())
+    crafted = json.dumps({
+        "format": backup.FORMAT,
+        "kdf": {"name": "scrypt", "n": backup.N, "r": backup.R, "p": backup.P,
+                "salt": base64.b64encode(salt).decode()},
+        "nonce": base64.b64encode(nonce).decode(),
+        "data": base64.b64encode(sealed).decode(),
+    })
+    bad_tls = old.post("/api/import", headers=csrf, json={
+        "password": PASSWORD, "data": crafted, "passphrase": "a long passphrase"})
+    assert bad_tls.status_code == 400 and "TLS file" in bad_tls.json()["detail"]
+    assert not (tmp_path / "escape").exists()
+    assert old.app.state.auth.needs_setup() is False

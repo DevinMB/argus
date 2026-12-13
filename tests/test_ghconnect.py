@@ -35,6 +35,7 @@ class FakeGitHub:
 
     def __init__(self):
         self.calls = []
+        self.token_bodies = []
         self.token_ok = True
         self.repos = [repo("ann", "shop", branch="trunk"), repo("ann", "old", archived=True),
                       repo("ann", "notes")]
@@ -64,6 +65,7 @@ class FakeGitHub:
                                                               "workflows": "write",
                                                               "metadata": "read"}}])
         if path == "/app/installations/5/access_tokens" and self.jwt_ok(request):
+            self.token_bodies.append(json.loads(request.content) if request.content else None)
             return httpx.Response(201, json={"token": "ghs_install"})
         if path == "/installation/repositories":
             assert auth == "Bearer ghs_install"
@@ -215,6 +217,10 @@ async def test_connect_github_makes_an_app_and_uses_installation_tokens(client, 
     await poll_once(client)
     assert client.get("/api/updates").json()["repos"][0]["name"] == "notes"
     assert any(c[2] == "Bearer ghs_install" for c in fake.calls if c[1].startswith("/repos/"))
+    # Routine polling tokens downgrade to read-only even when the App holds write access.
+    assert fake.token_bodies and all(
+        set((b or {}).get("permissions", {}).values()) <= {"read"} for b in fake.token_bodies)
+    assert "workflows" not in (fake.token_bodies[0] or {}).get("permissions", {})
 
     # A pasted token cannot sneak in beside the app; disconnecting forgets both.
     assert client.put("/api/github", json={"token": PAT}, headers=csrf).status_code == 409

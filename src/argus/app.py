@@ -162,8 +162,11 @@ class NewPassword(BaseModel):
 
 
 def _http_url(v: str | None) -> str | None:
-    if v and (urlsplit(v).scheme not in ("http", "https") or not urlsplit(v).hostname):
-        raise ValueError("must be an http(s) URL")
+    if v:
+        if any(c in v for c in ("\r", "\n", "\t", " ", '"', "'")):
+            raise ValueError("must be an http(s) URL without spaces or quotes")
+        if urlsplit(v).scheme not in ("http", "https") or not urlsplit(v).hostname:
+            raise ValueError("must be an http(s) URL")
     return v
 
 
@@ -296,6 +299,7 @@ class Disk(BaseModel):
 
 
 MAX_CVES, MAX_ADVISORIES = 500, 100
+_ADV_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.:_-]{0,39}$")
 
 
 class Package(BaseModel):
@@ -320,7 +324,9 @@ class Package(BaseModel):
         # limit is cut, never refused: a refused report silences the whole host
         # (a runner with 64 CVEs on one package stopped reporting, 2026-11-11).
         limit = MAX_CVES if info.field_name == "cves" else MAX_ADVISORIES
-        return v[:limit] if isinstance(v, list) else v
+        if isinstance(v, list):
+            return [x for x in v[:limit] if isinstance(x, str) and _ADV_ID.match(x)]
+        return v
 
 
 class Updates(BaseModel):
@@ -507,6 +513,13 @@ class ConfigSourceChange(BaseModel):
     branch: str = Field("", max_length=100, pattern=r"^$|^[A-Za-z0-9._/-]+$")
     mode: Literal["commit", "pr"] = "commit"
 
+    @field_validator("path")
+    @classmethod
+    def _safe_path(cls, v: str) -> str:
+        if v.startswith("/") or ".." in v.split("/"):
+            raise ValueError("path must stay inside the repository")
+        return v
+
 
 class ConfigText(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -532,6 +545,7 @@ class ExportRequest(BaseModel):
 
 class ImportRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    password: str = Field(max_length=1024)
     data: str = Field(max_length=8 * 1024 * 1024)
     passphrase: str = Field(max_length=1024)
 
@@ -786,9 +800,12 @@ def create_app(runtime: Runtime | None = None, start_scheduler: bool = True,
         return response
 
     def signed_in(request: Request, response: Response, token: str) -> dict:
+        secure = (
+            request.url.scheme == "https"
+            or os.environ.get("ARGUS_SECURE_COOKIE", "").lower() in ("1", "true", "yes", "on")
+        )
         response.set_cookie(COOKIE, token, max_age=SESSION_DAYS * 86400, path="/",
-                            httponly=True, samesite="strict",
-                            secure=request.url.scheme == "https")
+                            httponly=True, samesite="strict", secure=secure)
         return session_view(request, request.app.state.auth.session(token))
 
     def session_view(request: Request, s: Session | None) -> dict:
@@ -1298,6 +1315,7 @@ def create_app(runtime: Runtime | None = None, start_scheduler: bool = True,
     async def take_import(body: ImportRequest, request: Request, response: Response,
                           _: Admin) -> dict:
         st, r = request.app.state, rt(request)
+        auth_call(st.auth.confirm, body.password, address(request))
         try:
             out = backup.restore(st.settings, r.db_path.parent, body.data.encode(),
                                  body.passphrase)
