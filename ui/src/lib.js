@@ -647,8 +647,8 @@ export function hostsSummary(companions = []) {
   const tone = down ? "down" : secUpdates ? "failing" : "up";
   const sub = urgent ? `${urgent} urgent security`
     : down ? `${down} need${down === 1 ? "s" : ""} a look`
-    : secUpdates ? `${secUpdates} with security updates`
-    : pending ? `${pending} with updates`
+    : secUpdates ? `${secUpdates} with OS security updates`
+    : pending ? `${pending} with OS updates`
     : "all ok";
   const href = urgent || secUpdates ? "#/hosts?view=patching" : "#/hosts";
   return { total, ok, tone, sub, href };

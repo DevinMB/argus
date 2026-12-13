@@ -28,7 +28,7 @@ a { color: inherit; }
 button { font: inherit; color: inherit; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
-.page { max-width: 1240px; margin: 0 auto; padding: 0 28px 48px; }
+.page { max-width: 1240px; margin: 0 auto; padding: 0 28px 64px; }
 .pad { padding: 24px 0; }
 .muted { color: var(--muted); }
 .mono { font-family: var(--mono); font-size: 12.5px; word-break: break-all; }
@@ -227,7 +227,8 @@ button { font: inherit; color: inherit; }
 }
 
 /* filters */
-.toolbar { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 24px 0 8px; }
+.checks-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 22px 0 0; }
+.toolbar { display: flex; flex-wrap: wrap; gap: 10px 12px; align-items: center; padding: 12px 0 10px; }
 .segmented { display: inline-flex; border: 1px solid var(--line-strong); border-radius: 999px; padding: 2px; }
 .segmented button {
   background: none; border: 0; border-radius: 999px; padding: 5px 14px; cursor: pointer;
@@ -599,8 +600,13 @@ button.crow:hover { background: var(--panel); }
   white-space: pre-wrap; word-break: break-word; }
 
 /* settings pages: sign-in, Alerts, Account */
-.top-link { color: var(--text); text-decoration: none; padding: 5px 12px; border: 1px solid var(--line-strong); border-radius: 999px; }
-.top-link[aria-current="page"] { background: var(--raise); }
+.top-link {
+  color: var(--muted); text-decoration: none; font-size: 13px; padding: 5px 12px;
+  border: 1px solid transparent; border-radius: 999px;
+  transition: color 0.15s, background-color 0.15s, border-color 0.15s;
+}
+.top-link:hover { color: var(--text); }
+.top-link[aria-current="page"] { background: var(--raise); border-color: var(--line-strong); color: var(--text); font-weight: 500; }
 .settings { max-width: 760px; padding: 22px 0 36px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
 .settings-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .settings h1, .signin h1 { font: 400 32px/1.1 var(--sans); letter-spacing: -0.02em; margin: 0; }
@@ -1152,5 +1158,10 @@ a.tag-link:hover { filter: brightness(1.25); text-decoration: underline; }
 
 /* The usage diary's Note button: out of the way, on every page. */
 .diary-note { position: fixed; right: 16px; bottom: 16px; z-index: 15; }
+.diary-note > .btn {
+  background: var(--panel); border-color: var(--line-strong); color: var(--muted);
+  box-shadow: 0 4px 16px rgb(0 0 0 / 0.45);
+}
+.diary-note > .btn:hover { color: var(--text); border-color: var(--text); }
 .diary-note .panel { width: min(360px, calc(100vw - 32px)); box-shadow: 0 8px 24px rgb(0 0 0 / 0.35); }
 .diary-note textarea { width: 100%; resize: vertical; font: inherit; }

@@ -925,7 +925,8 @@ function HostList({ hosts, session, reload }) {
             ))}
           </div>
           <input ref={searchRef} className="search" type="search" value={q}
-                 placeholder="Filter by host, IP, stack or container (/)"
+                 placeholder="Filter hosts, stacks or containers…"
+                 title="Press / to search"
                  aria-label="Filter hosts"
                  onChange={(e) => setQ(e.target.value)}
                  onKeyDown={(e) => { if (e.key === "Escape" && q) { setQ(""); searchRef.current?.blur(); } }} />
