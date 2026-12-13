@@ -112,7 +112,7 @@ export default function App() {
   // Name the browser tab after what it shows, so several Argus tabs tell apart.
   useEffect(() => {
     const host = view === "hosts" && new URLSearchParams(window.location.hash.split("?")[1] ?? "").get("host");
-    const page = { checks: "Overview", updates: "Updates", hosts: "Hosts", alerts: "Alerts", account: "Settings",
+    const page = { checks: "Overview", updates: "Apps", hosts: "Hosts", alerts: "Alerts", account: "Settings",
                    github: "GitHub", config: "Config", deploy: "Deploy from git", leave: "Leave Argus" }[view];
     document.title = [host || (view === "updates" && focus) || page, "Argus"].filter(Boolean).join(" · ");
   });
@@ -236,7 +236,7 @@ export default function App() {
         <nav className="tabs" aria-label="View">
           <a href="#" aria-current={view === "checks" ? "page" : undefined}>Overview</a>
           <a href="#/updates" aria-current={view === "updates" ? "page" : undefined}>
-            Updates{needYou > 0 && <span className="tab-badge">{needYou}</span>}
+            Apps{needYou > 0 && <span className="tab-badge">{needYou}</span>}
           </a>
           <a href="#/hosts" aria-current={view === "hosts" ? "page" : undefined}>
             Hosts{hostAttention > 0 && <span className="tab-badge" title="Hosts needing attention (quiet, urgent CVEs, failed deploys or disks)">{hostAttention}</span>}
@@ -359,7 +359,7 @@ export default function App() {
                          tone={hostSum.tone} sub={hostSum.sub} href={hostSum.href} />
                 )}
                 {updSum.total > 0 && (
-                  <Meter label="Updates" value={updSum.ok} total={updSum.total}
+                  <Meter label="Apps" value={updSum.ok} total={updSum.total}
                          tone={updSum.tone} sub={updSum.sub} href={updSum.href} />
                 )}
                 {checks.length > 0 && <Meter label="Alerts you if down" value={critical.filter((c) => c.status === "up").length}
@@ -428,15 +428,24 @@ export default function App() {
             <Duplicates sets={duplicates(checks)} session={session} onDone={(msg) => { if (msg) setSaved(msg); reload(); }} />
           )}
 
+          {checks.length > 0 && (
+            <div className="checks-head">
+              <h2 className="eyebrow">Checks <span className="count">{checks.length}</span></h2>
+              {editable && !editing && (
+                <button className="btn btn-small" onClick={() => { setSaved(null); openWatch("one"); }}>Add a check</button>
+              )}
+            </div>
+          )}
+
           {checks.length > 0 && <section className="toolbar">
             <Segmented label="Status" value={status} options={STATUS_FILTERS} onChange={setStatus} />
             {manySites && <Segmented label="Site" value={site} options={siteFilters} onChange={setSite} />}
             <Segmented label="Group checks" value={groupBy} options={GROUP_BY} onChange={setGroupBy} />
-            <input ref={searchRef} className="search" type="search" placeholder="Filter by name, target or tag (/)"
+            <input ref={searchRef} className="search" type="search" placeholder="Filter checks…"
+                   title="Press / to search"
                    value={q} onChange={(e) => setQ(e.target.value)}
                    onKeyDown={(e) => { if (e.key === "Escape" && q) { setQ(""); searchRef.current?.blur(); } }}
                    aria-label="Filter checks" />
-            {editable && !editing && <button className="btn" onClick={() => { setSaved(null); openWatch("one"); }}>Add a check</button>}
           </section>}
 
           {checks.length > 0 && <CheckGrid checks={shown} now={now} sites={sites} groupNames={data.info.groups} onPick={select}
