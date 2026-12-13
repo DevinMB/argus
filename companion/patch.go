@@ -83,7 +83,7 @@ func runOutside(timeout time.Duration, env []string, name string, args ...string
 			for _, e := range env {
 				full = append(full, "--setenv="+e)
 			}
-			full = append(append(full, "--", name), systemdLiteral(args)...)
+			full = append(append(full, "--", systemdEscape(name)), systemdLiteral(args)...)
 			out, err := runIn("/", nil, timeout+time.Minute, "systemd-run", full...)
 			if err == nil || !strings.Contains(out, "Failed to start transient") {
 				return out, err
@@ -97,13 +97,17 @@ func runOutside(timeout time.Duration, env []string, name string, args ...string
 	return runIn("/", env, timeout, name, args...) // OpenRC: no sandbox to leave
 }
 
-// systemdLiteral escapes $ for systemd-run, which expands ${NAME} in the
-// command it starts: a script's own ${d} became "" (the first mars-b
-// uninstall could not move its stack).
+// systemdEscape escapes % and $ for systemd-run, which expands specifiers and
+// ${NAME} in the command it starts.
+func systemdEscape(s string) string {
+	s = strings.ReplaceAll(s, "%", "%%")
+	return strings.ReplaceAll(s, "$", "$$")
+}
+
 func systemdLiteral(args []string) []string {
 	out := make([]string, len(args))
 	for i, a := range args {
-		out[i] = strings.ReplaceAll(a, "$", "$$")
+		out[i] = systemdEscape(a)
 	}
 	return out
 }
@@ -144,7 +148,7 @@ func (p *Patcher) save(s *PatchState) {
 	s.Log = tail(s.Log, 32*1024)
 	b, _ := json.MarshalIndent(s, "", "  ")
 	_ = os.MkdirAll(p.StateDir, 0o700)
-	_ = os.WriteFile(p.path(), b, 0o600)
+	_ = writeFile(p.path(), b, 0o600)
 }
 
 // Busy says whether a run is under way here (so a second grant is ignored).
@@ -389,6 +393,9 @@ func pendingSecurity(u *Updates, want []string) []string {
 // updateSteps are the commands for one run, by package manager and level.
 // urgent is the checked package list of an urgent run (pendingSecurity).
 func updateSteps(level string, c *Collector, urgent []string) ([][]string, error) {
+	if level != "full" && level != "security" && level != "urgent" {
+		return nil, fmt.Errorf("unknown patch level %q", level)
+	}
 	switch {
 	case has("apt-get"):
 		// Wait for the dpkg lock: a host's own daily apt job often holds it.
@@ -441,7 +448,7 @@ func securityPackages(aptSim string) []string {
 	var out []string
 	for _, line := range strings.Split(aptSim, "\n") {
 		if strings.HasPrefix(line, "Inst ") && strings.Contains(line, "-security") {
-			if f := strings.Fields(line); len(f) > 1 {
+			if f := strings.Fields(line); len(f) > 1 && pkgName.MatchString(f[1]) {
 				out = append(out, f[1])
 			}
 		}

@@ -40,6 +40,14 @@ func TestGuestInstallFieldsCannotCarryShell(t *testing.T) {
 	if err := plain.check(); err != nil {
 		t.Errorf("plain http without a pin: %v", err)
 	}
+	if err := plain.checkFor("https://192.168.10.18:8443", testPin); err == nil {
+		t.Error("plain http must be refused when server pins https")
+	}
+	wrongPin := goodInstall()
+	wrongPin.Pin = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+	if err := wrongPin.checkFor("https://192.168.10.18:8443", testPin); err == nil {
+		t.Error("mismatched pin must be refused")
+	}
 }
 
 func TestGuestInstallCommands(t *testing.T) {
@@ -49,8 +57,8 @@ func TestGuestInstallCommands(t *testing.T) {
 		t.Fatalf("lxc: %s %v", name, args)
 	}
 	s := args[len(args)-1]
-	for _, want := range []string{"apk add", "apt-get install", "--pinnedpubkey sha256//" + testPin,
-		"https://192.168.10.18:8443/companion/install.sh | sh -s -- --url https://192.168.10.18:8443 --pin " + testPin + " --code abcd-efgh-ijkl-mn23"} {
+	for _, want := range []string{"apk add", "apt-get install", "--proto '=https' -k --pinnedpubkey sha256//" + testPin,
+		"-- https://192.168.10.18:8443/companion/install.sh | sh -s -- --url https://192.168.10.18:8443 --pin " + testPin + " --code abcd-efgh-ijkl-mn23"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("script lacks %q:\n%s", want, s)
 		}

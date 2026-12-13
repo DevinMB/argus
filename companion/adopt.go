@@ -34,7 +34,7 @@ const maxAdoptFile = 512 * 1024
 // the folder a project's files went to since its containers started (an
 // uninstall hands stacks back without restarting them, so Docker's labels keep
 // the old folder); it returns "" when they did not move.
-func collect(project string, containers []Container, moved func(dir string) string) Collected {
+func collect(project string, containers []Container, moved func(dir string) string, allowed func(dir string) error) Collected {
 	out := Collected{Project: project}
 	var dir string
 	var files []string
@@ -58,6 +58,12 @@ func collect(project string, containers []Container, moved func(dir string) stri
 	if moved != nil {
 		if to := moved(dir); to != "" {
 			now, out.Dir = to, to
+		}
+	}
+	if allowed != nil {
+		if err := allowed(now); err != nil {
+			out.Error = err.Error()
+			return out
 		}
 	}
 	out.Files = map[string]string{}
@@ -114,10 +120,16 @@ func (d *Deployer) precheck(got Collected) []string {
 		}
 		files[name] = b
 	}
+	if bad := checkEnvControlVars(got.Env); bad != "" {
+		return []string{bad}
+	}
+	if bad := checkRawCompose(files, p); len(bad) > 0 {
+		return bad
+	}
 	if err := writeFiles(stage, files, got.Env); err != nil {
 		return nil
 	}
-	bad, failed := d.judge(p, stage, got.Project, got.Dir)
+	bad, failed := d.judge(p, stage, got.Project, got.Dir, composeFileArgs(files))
 	if failed != "" {
 		return nil
 	}
@@ -183,8 +195,35 @@ func (d *Deployer) markAdopted(dir string) {
 		dirs = append(dirs, dir)
 		b, _ := json.Marshal(dirs)
 		_ = os.MkdirAll(d.StateDir, 0o700)
-		_ = os.WriteFile(d.adoptedPath(), b, 0o600)
+		_ = writeFile(d.adoptedPath(), b, 0o600)
 	}
+}
+
+// collectAllowed checks that a project folder is inside this host's bind_roots
+// and never inside the companion's own config or state directories.
+func (d *Deployer) collectAllowed(dir string) error {
+	p, err := loadPolicy(d.PolicyPath)
+	if err != nil {
+		return fmt.Errorf("the host's policy file is unreadable: %w", err)
+	}
+	res := resolvePath(dir)
+	for _, denied := range []string{"/etc/argus-companion", d.StateDir} {
+		if denied == "" {
+			continue
+		}
+		denRes := resolvePath(denied)
+		if res == denRes || strings.HasPrefix(res, denRes+"/") {
+			return fmt.Errorf("%s is protected and cannot be adopted", dir)
+		}
+	}
+	for _, root := range p.BindRoots {
+		rootRes := resolvePath(root)
+		if res == rootRes || strings.HasPrefix(res, rootRes+"/") {
+			return nil
+		}
+	}
+	return fmt.Errorf("%s is outside this host's bind_roots (%s); add it to bind_roots in /etc/argus-companion/policy.json on the host, then read the files again",
+		dir, strings.Join(p.BindRoots, ", "))
 }
 
 // inPlace checks a stack's own folder: adopted here, and allowed by the policy.

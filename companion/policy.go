@@ -170,8 +170,11 @@ func (p *Policy) Check(config []byte, stage, dir string) []string {
 		if !p.AllowHostNamespaces {
 			for _, ns := range [][2]string{{"network", s.NetworkMode}, {"pid", s.Pid}, {"ipc", s.Ipc},
 				{"uts", s.Uts}, {"cgroup", s.Cgroup}, {"userns", s.UsernsMode}} {
-				if ns[1] == "host" {
+				val := strings.ToLower(strings.TrimSpace(ns[1]))
+				if val == "host" {
 					no(ns[0] + " of the host")
+				} else if strings.HasPrefix(val, "container:") {
+					no(ns[0] + " of another container")
 				}
 			}
 		}
@@ -185,45 +188,69 @@ func (p *Policy) Check(config []byte, stage, dir string) []string {
 			}
 		}
 		for _, o := range s.SecurityOpt {
-			flat := strings.ReplaceAll(strings.ToLower(o), ":", "=")
-			if strings.Contains(flat, "unconfined") || flat == "label=disable" {
+			flat := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(o)), ":", "=")
+			if strings.Contains(flat, "unconfined") || flat == "label=disable" || strings.Contains(flat, "spc_t") {
+				no("security_opt " + o)
+			} else if strings.HasPrefix(flat, "seccomp=") {
+				prof := strings.TrimSpace(o[len("seccomp="):])
+				if prof != "builtin" {
+					if why := p.bindIn(prof, true, stage, dir); why != "" {
+						no("security_opt " + o)
+					}
+				}
+			} else if strings.HasPrefix(flat, "apparmor=") && flat != "apparmor=docker-default" {
 				no("security_opt " + o)
 			}
 		}
 		for _, v := range s.Volumes {
 			if v.Type == "bind" {
-				if why := p.bind(v.Source, v.ReadOnly, stage); why != "" {
+				if why := p.bindIn(v.Source, v.ReadOnly, stage, dir); why != "" {
 					no(why)
 				}
 			}
 		}
 	}
-	// A named volume can be a bind in disguise (driver_opts o=bind, device=/).
-	// Network shares (type nfs, cifs) are not host folders and stay allowed.
+	// Named volumes: only default local volumes, allowed network/memory mounts
+	// (nfs, cifs, smb3, tmpfs), or local binds whose device passes bind rules.
 	for _, n := range sortedKeys(c.Volumes) {
 		v := c.Volumes[n]
 		if v.Driver != "" && v.Driver != "local" {
+			bad = append(bad, "volume "+n+": driver "+v.Driver)
 			continue
 		}
-		isBind := v.DriverOpts["type"] == "none" || v.DriverOpts["type"] == "bind"
-		for _, o := range strings.Split(v.DriverOpts["o"], ",") {
-			isBind = isBind || o == "bind" || o == "rbind"
+		if len(v.DriverOpts) == 0 {
+			continue
 		}
-		if isBind && v.DriverOpts["device"] != "" {
-			if why := p.bind(v.DriverOpts["device"], false, stage); why != "" {
+		typ := strings.ToLower(strings.TrimSpace(v.DriverOpts["type"]))
+		hasBindOpt := false
+		for _, o := range strings.Split(v.DriverOpts["o"], ",") {
+			opt := strings.ToLower(strings.TrimSpace(o))
+			if opt == "bind" || opt == "rbind" {
+				hasBindOpt = true
+			}
+		}
+		switch {
+		case !hasBindOpt && (typ == "nfs" || typ == "nfs4" || typ == "cifs" || typ == "smb3" || typ == "tmpfs"):
+			// Network shares and tmpfs are allowed.
+		case typ == "none" || typ == "bind" || (typ == "" && hasBindOpt):
+			dev := v.DriverOpts["device"]
+			if dev == "" {
+				bad = append(bad, "volume "+n+": bind volume has no device")
+			} else if why := p.bindIn(dev, false, stage, dir); why != "" {
 				bad = append(bad, "volume "+n+": "+why)
 			}
+		default:
+			bad = append(bad, "volume "+n+": local volume type "+typ)
 		}
 	}
 	// A secret or config read from a file is that file mounted read-only.
 	for kind, files := range map[string]map[string]string{"secret": fileSources(c.Secrets), "config": fileSources(c.Configs)} {
 		for _, n := range sortedKeys(files) {
-			if why := p.bind(files[n], true, stage); why != "" {
+			if why := p.bindIn(files[n], true, stage, dir); why != "" {
 				bad = append(bad, kind+" "+n+": "+why)
 			}
 		}
 	}
-	_ = dir
 	return bad
 }
 
@@ -248,14 +275,20 @@ func (p *Policy) CheckFiles(raw []byte, stage string) []string {
 			paths = append(paths, e.Path)
 		}
 		switch l := s.LabelFile.(type) {
+		case nil:
 		case string:
 			paths = append(paths, l)
 		case []any:
 			for _, x := range l {
-				if str, ok := x.(string); ok {
-					paths = append(paths, str)
+				str, ok := x.(string)
+				if !ok {
+					bad = append(bad, n+": unsupported label_file entry")
+					continue
 				}
+				paths = append(paths, str)
 			}
+		default:
+			bad = append(bad, n+": unsupported label_file value")
 		}
 		for _, path := range paths {
 			if strings.Contains(path, "$") {
@@ -268,25 +301,80 @@ func (p *Policy) CheckFiles(raw []byte, stage string) []string {
 	return bad
 }
 
+// resolvePath resolves symlinks on path, walking up to the nearest existing
+// ancestor when the final path does not exist yet.
+func resolvePath(path string) string {
+	clean := filepath.Clean(path)
+	if r, err := filepath.EvalSymlinks(clean); err == nil {
+		return r
+	}
+	cur := clean
+	var tail []string
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return clean
+		}
+		tail = append([]string{filepath.Base(cur)}, tail...)
+		cur = parent
+		if r, err := filepath.EvalSymlinks(cur); err == nil {
+			parts := append([]string{r}, tail...)
+			return filepath.Join(parts...)
+		}
+	}
+}
+
 // bind says why a host path may not reach a container, or "" when it may: the
 // stack's own folder, a folder in bind_roots, or (read-only) a read_only_binds file.
 func (p *Policy) bind(source string, readOnly bool, stage string) string {
+	return p.bindIn(source, readOnly, stage, "")
+}
+
+func (p *Policy) bindIn(source string, readOnly bool, stage, dir string) string {
 	src := filepath.Clean(source)
-	if src == stage || strings.HasPrefix(src, stage+"/") {
-		return ""
+	resolved := resolvePath(src)
+	stageClean := filepath.Clean(stage)
+	stageRes := resolvePath(stageClean)
+
+	// Map a relative path inside stage to its real target under dir so symlinks
+	// already living in the stack's persistent folder are resolved too.
+	if dir != "" && (src == stageClean || strings.HasPrefix(src, stageClean+"/")) {
+		rel := strings.TrimPrefix(strings.TrimPrefix(src, stageClean), "/")
+		dirClean := filepath.Clean(dir)
+		mapped := dirClean
+		if rel != "" {
+			mapped = filepath.Join(dirClean, rel)
+		}
+		mappedRes := resolvePath(mapped)
+		if strings.HasSuffix(mappedRes, "docker.sock") {
+			if !p.AllowDockerSocket {
+				return "the Docker socket"
+			}
+			return ""
+		}
+		dirRes := resolvePath(dirClean)
+		if mappedRes != dirRes && !strings.HasPrefix(mappedRes, dirRes+"/") {
+			return p.bindIn(mappedRes, readOnly, stage, "")
+		}
 	}
-	if strings.HasSuffix(src, "docker.sock") {
+
+	if strings.HasSuffix(src, "docker.sock") || strings.HasSuffix(resolved, "docker.sock") {
 		if p.AllowDockerSocket {
 			return ""
 		}
 		return "the Docker socket"
 	}
-	if readOnly && slices.Contains(p.ReadOnlyBinds, src) {
+	if resolved == stageRes || strings.HasPrefix(resolved, stageRes+"/") {
+		return ""
+	}
+	if readOnly && slices.ContainsFunc(p.ReadOnlyBinds, func(allowed string) bool {
+		return resolved == resolvePath(allowed) || src == filepath.Clean(allowed)
+	}) {
 		return ""
 	}
 	if slices.ContainsFunc(p.BindRoots, func(root string) bool {
-		root = filepath.Clean(root)
-		return src == root || strings.HasPrefix(src, root+"/")
+		rootRes := resolvePath(root)
+		return resolved == rootRes || strings.HasPrefix(resolved, rootRes+"/")
 	}) {
 		return ""
 	}

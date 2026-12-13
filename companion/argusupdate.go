@@ -28,24 +28,28 @@ type ArgusUpdateResult struct {
 
 var (
 	updateID    = regexp.MustCompile(`^[0-9a-f]{8,40}$`)
-	imageRef    = regexp.MustCompile(`^[a-z0-9.-]+(:[0-9]+)?(/[a-z0-9._-]+)+(:[A-Za-z0-9._-]+)?$`)
+	imageRef    = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]*(:[0-9]+)?(/[a-z0-9._-]+)+(:[A-Za-z0-9._-]+)?$`)
 	projectName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}$`)
 )
 
-const argusWait = 180 // seconds for the new Argus to report healthy
+const (
+	argusWait        = 180 // seconds for the new Argus to report healthy
+	defaultArgusRepo = "ghcr.io/devinmb/argus"
+)
 
 type ArgusUpdater struct {
-	StateDir string
-	docker   func(dir string, env []string, args ...string) (string, error)
-	prune    func(project string, keep map[string]bool) string // prune.go
-	mu       sync.Mutex
-	result   *ArgusUpdateResult
-	done     map[string]bool
-	busy     bool
+	StateDir    string
+	AllowedRepo string
+	docker      func(dir string, env []string, args ...string) (string, error)
+	prune       func(project string, keep map[string]bool) string // prune.go
+	mu          sync.Mutex
+	result      *ArgusUpdateResult
+	done        map[string]bool
+	busy        bool
 }
 
 func newArgusUpdater(stateDir string) *ArgusUpdater {
-	return &ArgusUpdater{StateDir: stateDir, done: map[string]bool{},
+	return &ArgusUpdater{StateDir: stateDir, AllowedRepo: defaultArgusRepo, done: map[string]bool{},
 		docker: func(dir string, env []string, args ...string) (string, error) {
 			return runIn(dir, env, 15*time.Minute, "docker", args...)
 		},
@@ -86,6 +90,10 @@ func (a *ArgusUpdater) Start(u ArgusUpdate, containers []Container) {
 	}
 	if !updateID.MatchString(u.ID) || !imageRef.MatchString(u.Image) || !projectName.MatchString(u.Project) {
 		fail("refused: not a usable update request")
+		return
+	}
+	if a.AllowedRepo != "" && repoOf(u.Image) != a.AllowedRepo {
+		fail("refused: " + u.Image + " is not Argus's image")
 		return
 	}
 	var mine []Container
@@ -133,7 +141,7 @@ func (a *ArgusUpdater) update(u ArgusUpdate, c Container) *ArgusUpdateResult {
 	}
 	run := func(args ...string) (string, error) {
 		out, err := a.docker(c.WorkingDir, env, args...)
-		res.Log += "$ docker " + strings.Join(args, " ") + "\n" + out
+		res.Log = tail(res.Log+"$ docker "+strings.Join(args, " ")+"\n"+out, 32*1024)
 		return out, err
 	}
 	old, err := run("image", "inspect", "-f", "{{.Id}}", u.Image)

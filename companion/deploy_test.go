@@ -23,9 +23,24 @@ type fakeCompose struct {
 	authSaw string
 }
 
+func composeCmd(args []string) (string, int) {
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "-p", "-f":
+			i++
+		default:
+			return args[i], i
+		}
+	}
+	return "", -1
+}
+
 func (f *fakeCompose) run(dir string, env []string, args ...string) (string, error) {
-	f.calls = append(f.calls, strings.Join(args[2:], " "))
-	switch args[2] {
+	cmd, idx := composeCmd(args)
+	if idx >= 0 {
+		f.calls = append(f.calls, strings.Join(args[idx:], " "))
+	}
+	switch cmd {
 	case "config":
 		if f.config != "" {
 			return f.config, nil
@@ -95,7 +110,7 @@ func TestDeployWritesFilesKeepsDataAndRollsBack(t *testing.T) {
 	orig := f.run
 	tries := 0
 	d.compose = func(dir string, env []string, args ...string) (string, error) {
-		if args[2] == "up" {
+		if cmd, _ := composeCmd(args); cmd == "up" {
 			tries++
 			f.failUp = tries == 1
 		}
@@ -249,5 +264,27 @@ func TestAFailedDeployRetriesOnceAfterARestart(t *testing.T) {
 	}
 	if r := fixed.Results(plan)[0]; r.Result != "ok" {
 		t.Fatalf("want ok after fix, got %+v", r)
+	}
+}
+
+func TestControlEnvVarsAndRawIncludeAreRefused(t *testing.T) {
+	d, f := newTestDeployer(t)
+	s := stack("d1", "services:\n  web:\n    image: nginx\n")
+	s.Env = "COMPOSE_ENV_FILES=/etc/argus-companion/companion.json\n"
+	d.Apply(&DeployPlan{Stacks: []StackSpec{s}})
+	if r := d.Results(&DeployPlan{Stacks: []StackSpec{s}})[0]; r.Result != "refused" || !strings.Contains(r.Detail, "COMPOSE_ENV_FILES") {
+		t.Fatalf("expected COMPOSE_ENV_FILES refusal, got %+v", r)
+	}
+	if len(f.calls) != 0 {
+		t.Fatalf("compose ran despite disallowed env var: %v", f.calls)
+	}
+
+	s2 := stack("d2", "include:\n  - /etc/shadow\nservices:\n  web:\n    image: nginx\n")
+	d.Apply(&DeployPlan{Stacks: []StackSpec{s2}})
+	if r := d.Results(&DeployPlan{Stacks: []StackSpec{s2}})[0]; r.Result != "refused" || !strings.Contains(r.Detail, "`include`") {
+		t.Fatalf("expected include refusal, got %+v", r)
+	}
+	if len(f.calls) != 0 {
+		t.Fatalf("compose ran despite raw include: %v", f.calls)
 	}
 }

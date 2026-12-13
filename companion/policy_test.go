@@ -37,6 +37,16 @@ func TestThePolicyRefusesEveryWayToTheHost(t *testing.T) {
 		"reserved devices": {`{"services":{"web":{"image":"a","deploy":{"resources":{"reservations":{"devices":[{"capabilities":["gpu"]}]}}}}}}`,
 			"web: devices"},
 		"an unknown top-level key": {`{"services":{"web":{"image":"a"}},"models":{"m":{}}}`, "`models`"},
+		"container pid namespace":  {`{"services":{"web":{"image":"a","pid":"container:other"}}}`, "web: pid of another container"},
+		"container net namespace":  {`{"services":{"web":{"image":"a","network_mode":"container:other"}}}`, "web: network of another container"},
+		"SELinux spc_t":            {`{"services":{"web":{"image":"a","security_opt":["label=type:spc_t"]}}}`, "web: security_opt label=type:spc_t"},
+		"seccomp host path":        {`{"services":{"web":{"image":"a","security_opt":["seccomp=/etc/shadow"]}}}`, "web: security_opt seccomp=/etc/shadow"},
+		"overlay local volume": {`{"services":{"web":{"image":"a"}},
+			"volumes":{"ov":{"driver":"local","driver_opts":{"type":"overlay","o":"lowerdir=/,upperdir=/tmp/u,workdir=/tmp/w","device":"overlay"}}}}`, "volume ov: local volume type overlay"},
+		"block device volume": {`{"services":{"web":{"image":"a"}},
+			"volumes":{"raw":{"driver":"local","driver_opts":{"type":"ext4","device":"/dev/sda1"}}}}`, "volume raw: local volume type ext4"},
+		"non-local volume driver": {`{"services":{"web":{"image":"a"}},
+			"volumes":{"ext":{"driver":"custom"}}}`, "volume ext: driver custom"},
 	}
 	for name, c := range cases {
 		bad := refusals(t, defaultPolicy(), c.config)

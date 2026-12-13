@@ -44,15 +44,13 @@ func loadConfig(path string) (*Config, error) {
 }
 
 func (c *Config) save(path string) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
+	_ = os.Chmod(dir, 0o700)
 	b, _ := json.MarshalIndent(c, "", "  ")
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, append(b, '\n'), 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return writeFile(path, append(b, '\n'), 0o600)
 }
 
 // pinnedClient talks only to the Argus whose TLS key matches pin. With no pin
@@ -73,7 +71,13 @@ func pinnedClient(pin string) *http.Client {
 			},
 		}
 	}
-	return &http.Client{Transport: t, Timeout: 30 * time.Second}
+	return &http.Client{
+		Transport: t,
+		Timeout:   30 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 }
 
 func checkPin(cert *x509.Certificate, pin string) error {
@@ -153,6 +157,9 @@ func detailText(d any) string {
 func enroll(url, pin, code string, readOnly bool) (*Config, error) {
 	host, _ := os.Hostname()
 	url = strings.TrimRight(url, "/")
+	if pin != "" && !strings.HasPrefix(url, "https://") {
+		return nil, errors.New("a pinned enrollment requires an https:// address")
+	}
 	out, _, err := post(pinnedClient(pin), url+"/companion/enroll", "",
 		map[string]string{"code": code, "hostname": host})
 	if err != nil {
@@ -164,6 +171,9 @@ func enroll(url, pin, code string, readOnly bool) (*Config, error) {
 	}
 	if err := json.Unmarshal(out, &r); err != nil {
 		return nil, err
+	}
+	if r.ID == "" || r.Token == "" || strings.ContainsAny(r.ID+r.Token, "\r\n") {
+		return nil, errors.New("Argus sent an incomplete enrollment")
 	}
 	if k, err := base64.StdEncoding.DecodeString(r.PublicKey); err != nil || len(k) != ed25519.PublicKeySize {
 		return nil, errors.New("Argus sent no valid signing key")
