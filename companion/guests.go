@@ -40,6 +40,10 @@ var (
 const guestTimeout = 10 * time.Minute
 
 func (g GuestInstall) check() error {
+	return g.checkFor("", "")
+}
+
+func (g GuestInstall) checkFor(expectedURL, expectedPin string) error {
 	switch {
 	case g.VMID < 1 || g.VMID > 999999999:
 		return errors.New("not a usable VMID")
@@ -51,6 +55,12 @@ func (g GuestInstall) check() error {
 		return errors.New("not a usable key pin")
 	case g.Pin == "" && strings.HasPrefix(g.URL, "https://"):
 		return errors.New("an https address needs a key pin")
+	case expectedPin != "" && !strings.HasPrefix(g.URL, "https://"):
+		return errors.New("refusing plain http when this host pins Argus over https")
+	case expectedPin != "" && g.Pin != expectedPin:
+		return errors.New("key pin does not match this host's Argus")
+	case expectedPin == "" && expectedURL != "" && strings.TrimRight(g.URL, "/") != strings.TrimRight(expectedURL, "/"):
+		return errors.New("address does not match this host's Argus")
 	case !guestCode.MatchString(g.Code):
 		return errors.New("not a usable code")
 	}
@@ -62,7 +72,7 @@ func (g GuestInstall) check() error {
 func (g GuestInstall) script() string {
 	fetch, args := "curl -fsS", "--url "+g.URL
 	if g.Pin != "" {
-		fetch = "curl -fsS -k --pinnedpubkey sha256//" + g.Pin
+		fetch = "curl -fsS --proto '=https' -k --pinnedpubkey sha256//" + g.Pin
 		args += " --pin " + g.Pin
 	}
 	return strings.Join([]string{
@@ -73,7 +83,7 @@ func (g GuestInstall) script() string {
 		"  elif command -v dnf >/dev/null 2>&1; then dnf install -y -q curl",
 		"  else echo 'no curl and no apk, apt-get or dnf to install it' >&2; exit 1; fi",
 		"fi",
-		fetch + " " + g.URL + "/companion/install.sh | sh -s -- " + args + codeArg(g),
+		fetch + " -- " + g.URL + "/companion/install.sh | sh -s -- " + args + codeArg(g),
 	}, "\n")
 }
 
@@ -115,11 +125,13 @@ func qmResult(out string) (bool, string) {
 // GuestInstaller runs the requests one at a time and keeps each code's result
 // until Argus has had it, so a request repeated in later replies runs once.
 type GuestInstaller struct {
-	run  func(timeout time.Duration, env []string, name string, args ...string) (string, error)
-	mu   sync.Mutex
-	seen map[string]bool
-	done []GuestResult
-	busy bool
+	run         func(timeout time.Duration, env []string, name string, args ...string) (string, error)
+	expectedURL string
+	expectedPin string
+	mu          sync.Mutex
+	seen        map[string]bool
+	done        []GuestResult
+	busy        bool
 }
 
 func newGuestInstaller() *GuestInstaller {
@@ -134,7 +146,7 @@ func (gi *GuestInstaller) Start(reqs []GuestInstall) {
 			continue
 		}
 		gi.seen[g.Code] = true
-		if err := g.check(); err != nil {
+		if err := g.checkFor(gi.expectedURL, gi.expectedPin); err != nil {
 			gi.done = append(gi.done, GuestResult{VMID: g.VMID, Code: g.Code, Output: "refused: " + err.Error()})
 			continue
 		}

@@ -164,6 +164,7 @@ const (
 	downAfter   = 5 * time.Minute
 	remindEvery = 6 * time.Hour
 	checkEvery  = time.Hour
+	maxQuiet    = 30 * time.Minute
 )
 
 type Watcher struct {
@@ -236,7 +237,11 @@ func (wt *Watcher) Heard(said *WatchSaid) {
 	if said == nil {
 		said = &WatchSaid{}
 	}
-	wt.quiet = time.Unix(int64(said.QuietUntil), 0)
+	q := time.Unix(int64(said.QuietUntil), 0)
+	if limit := now.Add(maxQuiet); q.After(limit) {
+		q = limit
+	}
+	wt.quiet = q
 	if w == nil {
 		return
 	}

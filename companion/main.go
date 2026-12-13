@@ -125,6 +125,7 @@ func run(ctx context.Context, c *Config, deployer *Deployer, stateDir string) {
 	patcher := newPatcher(stateDir, collector)
 	updater := newUpdater(client, c.URL, stateDir)
 	guests := newGuestInstaller()
+	guests.expectedURL, guests.expectedPin = c.URL, c.Pin
 	argusUpd := newArgusUpdater(stateDir)
 	uninstaller := newUninstaller()
 	watcher := newWatcher(c)
@@ -175,9 +176,9 @@ func run(ctx context.Context, c *Config, deployer *Deployer, stateDir string) {
 			var he *HTTPError
 			if errors.As(err, &he) && he.Status == http.StatusUnauthorized {
 				// Removed in Argus, or a restored database: only a new code helps.
+				// Do not reset the watchdog on an unsigned 401 response.
 				log.Error("Argus no longer knows this host; enroll it again", "error", err)
 				wait = 5 * time.Minute
-				watcher.Heard(nil) // but it answered
 			} else if !failing {
 				log.Error("report failed; retrying", "error", err)
 			}
@@ -208,7 +209,11 @@ func run(ctx context.Context, c *Config, deployer *Deployer, stateDir string) {
 				log.Info("patching", "run", g.Run, "level", g.Level, "reboot", g.Reboot)
 				go func() {
 					patcher.Start(g)
-					log.Info("patch run ended", "run", g.Run, "state", patcher.State().State)
+					state := ""
+					if st := patcher.State(); st != nil {
+						state = st.State
+					}
+					log.Info("patch run ended", "run", g.Run, "state", state)
 				}()
 			}
 		}
@@ -219,7 +224,7 @@ func run(ctx context.Context, c *Config, deployer *Deployer, stateDir string) {
 		// monitoring-only host, whose files are not Argus's to take.
 		if len(reply.Collect) > 0 && !c.ReadOnly && report.Containers != nil {
 			for _, name := range reply.Collect {
-				got := collect(name, report.Containers, deployer.handedBack)
+				got := collect(name, report.Containers, deployer.handedBack, deployer.collectAllowed)
 				if got.Error == "" {
 					deployer.markAdopted(got.Dir)
 					got.Policy = deployer.precheck(got)

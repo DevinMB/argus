@@ -210,6 +210,9 @@ func (d *Deployer) one(s *deployState, st StackSpec, pull *PullCred) DeployResul
 	if !validName(st.Name) {
 		return res("refused", "not a usable stack name: "+st.Name)
 	}
+	if bad := checkEnvControlVars(st.Env); bad != "" {
+		return res("refused", "this host's policy refuses it: "+bad)
+	}
 	files := map[string][]byte{}
 	for name, b64 := range st.Files {
 		if !safeRel(name) {
@@ -220,6 +223,9 @@ func (d *Deployer) one(s *deployState, st StackSpec, pull *PullCred) DeployResul
 			return res("failed", "a file did not decode: "+name)
 		}
 		files[name] = b
+	}
+	if bad := checkRawCompose(files, d.Policy); len(bad) > 0 {
+		return res("refused", "this host's policy refuses it: "+strings.Join(bad, "; "))
 	}
 	dir := filepath.Join(d.StacksDir, st.Name)
 	home, found := d.home(s, st.Name)
@@ -257,7 +263,8 @@ func (d *Deployer) one(s *deployState, st StackSpec, pull *PullCred) DeployResul
 	if err := writeFiles(stage, files, st.Env); err != nil {
 		return res("failed", err.Error())
 	}
-	bad, failed := d.judge(d.Policy, stage, st.Name, dir)
+	cfiles := composeFileArgs(files)
+	bad, failed := d.judge(d.Policy, stage, st.Name, dir, cfiles)
 	if failed != "" {
 		return res("failed", failed)
 	}
@@ -313,7 +320,7 @@ func (d *Deployer) one(s *deployState, st StackSpec, pull *PullCred) DeployResul
 		}
 		s.Homes[st.Name] = dir
 	}
-	err = d.upAndWait(dir, st.Name, pull, &out)
+	err = d.upAndWait(dir, st.Name, cfiles, pull, &out)
 	if err == nil {
 		var notes []string
 		if found {
@@ -348,7 +355,7 @@ func (d *Deployer) one(s *deployState, st StackSpec, pull *PullCred) DeployResul
 	})
 	s.Managed[st.Name] = old
 	var back string
-	if err := d.upAndWait(dir, st.Name, pull, &back); err != nil {
+	if err := d.upAndWait(dir, st.Name, nil, pull, &back); err != nil {
 		return res("failed", why+"\nrolling back failed too: "+back)
 	}
 	return res("rolled_back", why)
@@ -389,7 +396,10 @@ const handedBackMark = ".argus-handed-back"
 // second, the first deploy there.
 func (d *Deployer) home(s *deployState, name string) (dir string, found bool) {
 	if h := s.Homes[name]; h != "" {
-		return h, false
+		if d.allowed(h) {
+			return h, false
+		}
+		return "", false
 	}
 	if d.HandedBack == "" || len(s.Managed[name]) > 0 {
 		return "", false
@@ -408,21 +418,97 @@ func (d *Deployer) home(s *deployState, name string) (dir string, found bool) {
 	return "", false
 }
 
+// checkEnvControlVars refuses Compose/Docker control variables in a stack's .env
+// that would redirect file or env loading before policy checks run.
+func checkEnvControlVars(env string) string {
+	for _, raw := range strings.Split(env, "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		line = strings.TrimSpace(strings.TrimPrefix(line, "export "))
+		key, _, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		key = strings.ToUpper(strings.TrimSpace(key))
+		if strings.HasPrefix(key, "COMPOSE_") || strings.HasPrefix(key, "DOCKER_") {
+			return "disallowed control variable " + key + " in .env"
+		}
+	}
+	return ""
+}
+
+// checkRawCompose rejects Compose directives (`include`, `extends`) that Compose
+// expands during `docker compose config` before Policy.Check inspects the result.
+func checkRawCompose(files map[string][]byte, p *Policy) []string {
+	var bad []string
+	allowed := func(k string) bool {
+		return p != nil && slices.Contains(p.AllowedKeys, k)
+	}
+	for _, name := range sortedKeys(files) {
+		low := strings.ToLower(name)
+		if !strings.HasSuffix(low, ".yml") && !strings.HasSuffix(low, ".yaml") {
+			continue
+		}
+		for _, raw := range strings.Split(string(files[name]), "\n") {
+			if strings.HasPrefix(strings.TrimSpace(raw), "#") {
+				continue
+			}
+			if !strings.HasPrefix(raw, " ") && !strings.HasPrefix(raw, "\t") {
+				if key, _, ok := strings.Cut(raw, ":"); ok && strings.TrimSpace(key) == "include" && !allowed("include") {
+					bad = append(bad, fmt.Sprintf("`include`, which this host's policy does not know: if it is safe, add %q to allowed_keys in %s", "include", policyFile))
+				}
+			}
+			trimmed := strings.TrimSpace(raw)
+			if key, _, ok := strings.Cut(trimmed, ":"); ok && strings.TrimSpace(key) == "extends" && !allowed("extends") {
+				bad = append(bad, fmt.Sprintf("`extends`, which this host's policy does not know: if it is safe, add %q to allowed_keys in %s", "extends", policyFile))
+			}
+		}
+	}
+	return bad
+}
+
+// composeFileArgs returns explicit -f flags for the primary compose file present
+// in files, so unmanaged override files in dir cannot alter runtime behavior.
+func composeFileArgs(files map[string][]byte) []string {
+	for _, cand := range []string{"compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"} {
+		if _, ok := files[cand]; ok {
+			return []string{"-f", cand}
+		}
+	}
+	return nil
+}
+
+func composeErrLine(raw string) string {
+	for _, line := range strings.Split(raw, "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" {
+			if len(line) > 300 {
+				return line[:300]
+			}
+			return line
+		}
+	}
+	return "invalid compose file"
+}
+
 // judge runs the host's policy on a staged stack: first the host files Compose
 // would read into it (env_file, label_file), so a forbidden one is never read,
 // then the stack as Compose resolves it. failed is set when Compose cannot
 // resolve the files at all.
-func (d *Deployer) judge(p *Policy, stage, project, dir string) (bad []string, failed string) {
-	raw, err := d.compose(stage, nil, "-p", project, "config", "--format", "json", "--no-interpolate")
+func (d *Deployer) judge(p *Policy, stage, project, dir string, fileArgs []string) (bad []string, failed string) {
+	base := append([]string{"-p", project}, fileArgs...)
+	raw, err := d.compose(stage, nil, append(slices.Clone(base), "config", "--format", "json", "--no-interpolate")...)
 	if err != nil {
-		return nil, "docker compose config: " + raw
+		return nil, "docker compose config: " + composeErrLine(raw)
 	}
 	if bad = p.CheckFiles([]byte(raw), stage); len(bad) > 0 {
 		return bad, ""
 	}
-	out, err := d.compose(stage, nil, "-p", project, "config", "--format", "json")
+	out, err := d.compose(stage, nil, append(slices.Clone(base), "config", "--format", "json")...)
 	if err != nil {
-		return nil, "docker compose config: " + out
+		return nil, "docker compose config: " + composeErrLine(out)
 	}
 	return p.Check([]byte(out), stage, dir), ""
 }
@@ -432,13 +518,14 @@ func (d *Deployer) allowed(dir string) bool {
 	if d.Policy == nil {
 		return false
 	}
+	dirRes := resolvePath(dir)
 	return slices.ContainsFunc(d.Policy.BindRoots, func(root string) bool {
-		root = filepath.Clean(root)
-		return dir == root || strings.HasPrefix(dir, root+"/")
+		rootRes := resolvePath(root)
+		return dirRes == rootRes || strings.HasPrefix(dirRes, rootRes+"/")
 	})
 }
 
-func (d *Deployer) upAndWait(dir, name string, pull *PullCred, out *string) error {
+func (d *Deployer) upAndWait(dir, name string, fileArgs []string, pull *PullCred, out *string) error {
 	env := []string{}
 	cfgDir, err := os.MkdirTemp(d.StateDir, ".docker-")
 	if err != nil {
@@ -453,11 +540,12 @@ func (d *Deployer) upAndWait(dir, name string, pull *PullCred, out *string) erro
 		}
 	}
 	env = append(env, "DOCKER_CONFIG="+cfgDir)
-	if o, err := d.compose(dir, env, "-p", name, "pull", "--quiet"); err != nil {
+	base := append([]string{"-p", name}, fileArgs...)
+	if o, err := d.compose(dir, env, append(slices.Clone(base), "pull", "--quiet")...); err != nil {
 		*out = "pull: " + o
 		return err
 	}
-	if o, err := d.compose(dir, env, "-p", name, "up", "-d", "--remove-orphans", "--wait", "--wait-timeout", "300"); err != nil {
+	if o, err := d.compose(dir, env, append(slices.Clone(base), "up", "-d", "--remove-orphans", "--wait", "--wait-timeout", "300")...); err != nil {
 		*out = "up: " + o
 		return err
 	}
@@ -480,25 +568,42 @@ func writeFiles(dir string, files map[string][]byte, env string) error {
 }
 
 func writeFile(path string, b []byte, mode os.FileMode) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	parent := filepath.Dir(path)
+	if err := os.MkdirAll(parent, 0o755); err != nil {
 		return err
 	}
-	tmp := path + ".argus-tmp"
-	if err := os.WriteFile(tmp, b, mode); err != nil {
+	f, err := os.CreateTemp(parent, ".argus-tmp-*")
+	if err != nil {
 		return err
 	}
-	if err := os.Chmod(tmp, mode); err != nil {
+	tmp := f.Name()
+	if _, err := f.Write(b); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
 		return err
 	}
-	return os.Rename(tmp, path)
+	if err := f.Chmod(mode); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 func safeRel(name string) bool {
-	if name == "" || filepath.IsAbs(name) || name == ".env" {
+	if name == "" || name == "." || filepath.IsAbs(name) || name == ".env" {
 		return false
 	}
 	clean := filepath.Clean(name)
-	return clean == name && !strings.HasPrefix(clean, "..") && !strings.Contains(clean, "/../")
+	return clean == name && clean != "." && !strings.HasPrefix(clean, "..") && !strings.Contains(clean, "/../")
 }
 
 func validName(n string) bool {

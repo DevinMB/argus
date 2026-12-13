@@ -48,10 +48,14 @@ TMP="$(mktemp)"
 trap 'rm -f "$TMP"' EXIT
 
 if [ -n "$PIN" ]; then
+  case "$URL" in
+    https://*) ;;
+    *) echo "--pin requires an https:// --url" >&2; exit 2 ;;
+  esac
   # -k only skips the CA check; curl still refuses any key but the pinned one.
-  curl -fsS -k --pinnedpubkey "sha256//$PIN" -o "$TMP" "$URL/companion/download/linux-$ARCH"
+  curl -fsS --proto '=https' -k --pinnedpubkey "sha256//$PIN" -o "$TMP" -- "$URL/companion/download/linux-$ARCH"
 else
-  curl -fsS -o "$TMP" "$URL/companion/download/linux-$ARCH"
+  curl -fsS -o "$TMP" -- "$URL/companion/download/linux-$ARCH"
 fi
 install -m 0755 "$TMP" "$BIN"
 echo "installed $("$BIN" version)"
@@ -72,9 +76,30 @@ fi
 
 if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
   # Deploys may write only where the host's policy lets stacks live; a "-" skips
-  # a folder that does not exist. Re-run this script after changing the policy.
+  # a folder that does not exist. Monitoring-only hosts get no extra write paths.
   RW=""
-  for r in $("$BIN" policy-roots --policy /etc/argus-companion/policy.json); do RW="$RW -$r"; done
+  PROTECT_HOME="yes"
+  if [ -z "$READ_ONLY" ] && ! grep -q '"read_only": *true' "$CONF" 2>/dev/null; then
+    set -f
+    while IFS= read -r r; do
+      case "$r" in
+        /*)
+          case "$r" in
+            *[[:space:]]*|*\"*|*\'*) continue ;;
+          esac
+          RW="$RW -$r"
+          case "$r" in
+            /home|/home/*|/root|/root/*) PROTECT_HOME="read-only" ;;
+          esac
+          ;;
+      esac
+    done <<ROOTS
+$("$BIN" policy-roots --policy /etc/argus-companion/policy.json)
+ROOTS
+    set +f
+  fi
+  RW_LINE=""
+  [ -n "$RW" ] && RW_LINE="ReadWritePaths=${RW# }"
   cat > /etc/systemd/system/argus-companion.service <<UNIT
 [Unit]
 Description=Argus companion: reports this host to Argus
@@ -88,12 +113,12 @@ RestartSec=10
 # It writes its own folder (stacks it makes live in /var/lib/argus-companion) and,
 # for stacks it deploys in place, the folders its policy allows.
 StateDirectory=argus-companion
-ReadWritePaths=$RW
+${RW_LINE}
 StateDirectoryMode=0700
 Environment=DOCKER_CONFIG=/var/lib/argus-companion/docker
 NoNewPrivileges=yes
 ProtectSystem=strict
-ProtectHome=read-only
+ProtectHome=$PROTECT_HOME
 PrivateTmp=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes

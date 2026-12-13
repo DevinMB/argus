@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"time"
 )
@@ -50,13 +51,18 @@ func fileSHA256(path string) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+var sha256Hex = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
 // Due: Argus serves another build, and it was not tried in the last hour.
 func (u *Updater) Due(sha string) bool {
-	return sha != "" && u.Self != "" && sha != u.Self && time.Since(u.tried[sha]) > retryUpdate
+	return sha256Hex.MatchString(sha) && u.Self != "" && sha != u.Self && time.Since(u.tried[sha]) > retryUpdate
 }
 
 // Update fetches the build, checks its sha256 and installs it over this program.
 func (u *Updater) Update(sha string) error {
+	if !sha256Hex.MatchString(sha) {
+		return fmt.Errorf("invalid sha256 from Argus")
+	}
 	u.tried[sha] = time.Now()
 	resp, err := u.client.Get(u.URL + "/companion/download/linux-" + runtime.GOARCH)
 	if err != nil {
@@ -88,7 +94,12 @@ func (u *Updater) Update(sha string) error {
 	if out, err := u.run(time.Minute, nil, "install", "-m", "0755", tmp.Name(), next); err != nil {
 		return fmt.Errorf("install: %v %s", err, out)
 	}
+	if out, err := u.run(15*time.Second, nil, next, "version"); err != nil {
+		_, _ = u.run(15*time.Second, nil, "rm", "-f", next)
+		return fmt.Errorf("verify: %v %s", err, out)
+	}
 	if out, err := u.run(time.Minute, nil, "mv", "-f", next, u.Exe); err != nil {
+		_, _ = u.run(15*time.Second, nil, "rm", "-f", next)
 		return fmt.Errorf("replace: %v %s", err, out)
 	}
 	return nil

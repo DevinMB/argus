@@ -101,6 +101,13 @@ func TestAnUpdateIsNotAnOutage(t *testing.T) {
 	if len(tg.sent) != 1 {
 		t.Fatalf("still silent after the window is an outage: %v", tg.sent)
 	}
+	// Far-future quiet_until is capped at maxQuiet (30 minutes).
+	w.Heard(&WatchSaid{QuietUntil: float64(now.Add(24 * time.Hour).Unix())})
+	*now = now.Add(31 * time.Minute)
+	w.Tick()
+	if len(tg.sent) != 3 {
+		t.Fatalf("quiet_until must be bounded: %v", tg.sent)
+	}
 }
 
 func TestArgusFailingToAlertIsPassedOnOnce(t *testing.T) {

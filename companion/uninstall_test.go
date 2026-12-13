@@ -189,7 +189,7 @@ func TestAFailedFirstDeployIntoAHandedBackFolderRollsBack(t *testing.T) {
 	d.DockerSocket = filepath.Join(root, "no-docker")
 	tries := 0
 	d.compose = func(dir string, env []string, args ...string) (string, error) {
-		if args[2] == "up" {
+		if cmd, _ := composeCmd(args); cmd == "up" {
 			tries++
 			f.failUp = tries == 1
 		}
