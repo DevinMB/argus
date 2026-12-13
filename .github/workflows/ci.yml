@@ -82,7 +82,7 @@ jobs:
           for _ in $(seq 30); do curl -sf localhost:8081/healthz && break; sleep 1; done
           curl -sf localhost:8081/api/info | grep -q '"sender":"argus"'
           test "$(docker exec bare awk '/^Uid:/ {print $2}' /proc/1/status)" = 10001
-          test "$(stat -c '%u' legacy-data/argus.db)" = 10001
+          test "$(sudo stat -c '%u' legacy-data/argus.db)" = 10001
           docker exec bare python -m argus healthcheck
       - name: Hardened non-root read-only container with ping check
         run: |
