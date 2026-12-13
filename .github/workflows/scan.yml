@@ -38,9 +38,9 @@ jobs:
       # the Go release the Dockerfile builds it with, and the calls it makes.
       - name: Companion and its Go release (govulncheck)
         run: |
-          go=$(sed -n 's/^FROM .*golang:\([0-9.]*\)-alpine.*/\1/p' Dockerfile)
-          echo "Go $go"
-          docker run --rm -v "$PWD/companion:/src:ro" -w /src -e GOFLAGS=-buildvcs=false "golang:$go-alpine" \
+          go_img=$(sed -n 's/^FROM .* \(golang:[0-9.]*-alpine\(@sha256:[0-9a-f]\{64\}\)\{0,1\}\) .*/\1/p' Dockerfile)
+          echo "Go image $go_img"
+          docker run --rm -v "$PWD/companion:/src:ro" -w /src -e GOFLAGS=-buildvcs=false "$go_img" \
             go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
 
   codeql:

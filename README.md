@@ -62,9 +62,14 @@ It is named for the hundred-eyed giant of Greek myth, who never slept with all h
 services:
   argus:
     image: ghcr.io/devinmb/argus:1
+    user: "10001:10001"
     ports: ["8443:8080"]
     volumes: [argus-data:/data]
+    cap_drop: [ALL]
     cap_add: [NET_RAW]   # for ping checks
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    tmpfs: [/tmp]
     restart: unless-stopped
 volumes:
   argus-data:

@@ -1,7 +1,7 @@
 # The read-only UI: built and unit-tested here, shipped as static files only.
 # The UI and the companion build on the build machine's own architecture (their
 # output is the same for every image); only the last stage is per platform.
-FROM --platform=$BUILDPLATFORM node:26.13.1-alpine AS ui
+FROM --platform=$BUILDPLATFORM node:26.13.1-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS ui
 WORKDIR /ui
 COPY ui/package.json ui/package-lock.json ui/.npmrc ./
 RUN npm ci --no-audit --no-fund
@@ -10,7 +10,7 @@ RUN npm test && npm run build
 
 # The companion: tested here, built for both architectures, served by Argus to
 # the hosts it enrolls. Static binaries, standard library only.
-FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine AS companion
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS companion
 WORKDIR /src
 COPY companion/ ./
 ARG COMMIT=unknown
@@ -21,7 +21,7 @@ RUN test -z "$(gofmt -l .)" && go vet ./... && CGO_ENABLED=0 go test ./... \
         -ldflags "-s -w -X main.version=$VERSION+$(echo $COMMIT | cut -c1-12)" -o /out/argus-companion-linux-$arch . ; \
     done
 
-FROM python:3.15.2-slim-trixie
+FROM python:3.15.2-slim-trixie@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e
 
 # iputils-ping for ping checks. The container needs CAP_NET_RAW for it (compose adds it).
 # upgrade: Debian security fixes land between base image rebuilds, and Trivy gates on them.
@@ -43,6 +43,12 @@ COPY src/ src/
 COPY --from=ui /ui/dist ui/dist/
 COPY --from=companion /out/ companion/
 
+RUN groupadd -g 10001 -r argus \
+ && useradd -u 10001 -g 10001 -r -d /data -s /usr/sbin/nologin argus \
+ && mkdir -p /data && chown 10001:10001 /data && chmod 0700 /data \
+ && chmod 0755 /app/src/argus/entrypoint.sh \
+ && chmod -R a-w /app
+
 ARG COMMIT=unknown
 # 1.2.3 for a release (from its tag), dev for any other build (decision 21).
 ARG VERSION=dev
@@ -50,4 +56,5 @@ ENV ARGUS_COMMIT=$COMMIT ARGUS_VERSION=$VERSION PYTHONPATH=/app/src PYTHONUNBUFF
     PYTHONDONTWRITEBYTECODE=1
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s CMD ["python", "-m", "argus", "healthcheck"]
+ENTRYPOINT ["/app/src/argus/entrypoint.sh"]
 CMD ["python", "-m", "argus"]

@@ -30,6 +30,11 @@ that fails after being built on an older default branch now gets one more try
 on the current one. The gate reads the kind of update from Dependabot's commits
 itself, so it also works on that second run.
 Security updates are not held back.
+Version 5 (2026-12-13): image pushes run in their own job after build, tests,
+smoke and Trivy pass, so no step that executes pull-request code holds
+packages:write. Smoke containers drop Linux capabilities and forbid privilege
+escalation. The merge gate verifies every commit on the pull request, pins
+merges to the tested head commit, and treats 0.x minor bumps as major.
 """
 
 from __future__ import annotations
@@ -42,7 +47,7 @@ from dataclasses import dataclass, field
 
 import yaml
 
-VERSION = 4
+VERSION = 5
 MARK = "# Made by Argus (pipeline "  # the first line; Argus offers updates while it stays
 LABEL = "waits-for-you"
 SKIP_DIRS = {"node_modules", "vendor", "test", "tests", "examples", "example", ".devcontainer",
@@ -104,6 +109,22 @@ def version_of(ci: str | None) -> int | None:
     return int(m.group(1)) if m else None
 
 
+_BRANCH_RE = re.compile(r"^[A-Za-z0-9._/-]{1,100}$")
+
+
+def _safe_branch(b: str) -> str:
+    b = b.strip()
+    if not b or not _BRANCH_RE.match(b) or ".." in b or b.startswith(("/", "-")) or b.endswith("/"):
+        return ""
+    return b
+
+
+def _safe_build_args(raw: str) -> str:
+    lines = [a.strip() for a in raw.splitlines()
+             if a.strip() and "${{" not in a and not a.strip().startswith("COMMIT=")]
+    return "\n".join(lines)
+
+
 def _slug(s: str) -> str:
     s = re.sub(r"[^a-z0-9-]+", "-", s.lower()).strip("-")
     return s or "app"
@@ -150,14 +171,14 @@ def carry_over(ci: str) -> list[Image]:
             continue
         w = spec.get("with") or {}
         ref = str(w.get("push-ref", ""))
-        branch = ref.removeprefix("refs/heads/") if ref.startswith("refs/heads/") else ""
+        branch = _safe_branch(ref.removeprefix("refs/heads/")) if ref.startswith("refs/heads/") else ""
         out.append(Image(job=_slug(str(job)), image=str(w.get("image", "")),
                          context=str(w.get("context", ".")),
                          dockerfile=str(w.get("dockerfile", "Dockerfile")),
                          test_command=str(w.get("test-command", "")),
                          smoke=bool(w.get("smoke", True)),
                          smoke_env=str(w.get("smoke-env", "")),
-                         build_args=str(w.get("build-args", "")),
+                         build_args=_safe_build_args(str(w.get("build-args", ""))),
                          branch="" if branch == "main" else branch))
     return [i for i in out if i.image]
 
@@ -170,9 +191,10 @@ def carry_over_argus(ci: str) -> list[Image]:
         doc = yaml.safe_load(ci) or {}
     except yaml.YAMLError:
         return []
+    jobs_map = doc.get("jobs") or {}
     out = []
-    for job, spec in (doc.get("jobs") or {}).items():
-        if job == "gate" or not isinstance(spec, dict):
+    for job, spec in jobs_map.items():
+        if job in ("gate", "retry") or str(job).endswith("-push") or not isinstance(spec, dict):
             continue
         steps = [st for st in spec.get("steps") or [] if isinstance(st, dict)]
         named = {str(st.get("name", "")).split(" ")[0]: st for st in steps}
@@ -181,9 +203,12 @@ def carry_over_argus(ci: str) -> list[Image]:
         if not image or not build:
             continue
         ctx = str(build.get("context", "."))
-        args = [a for a in str(build.get("build-args", "")).splitlines()
-                if a.strip() and not a.strip().startswith("COMMIT=")]
-        push = re.search(r"refs/heads/([^']+)'", str((named.get("Push") or {}).get("if", "")))
+        push_if = str((named.get("Push") or {}).get("if", ""))
+        if not push_if:
+            push_job = jobs_map.get(f"{job}-push")
+            if isinstance(push_job, dict):
+                push_if = str(push_job.get("if", ""))
+        push = re.search(r"refs/heads/([^']+)'", push_if)
         smoke = named.get("Smoke")
         out.append(Image(
             job=_slug(str(job)), image=image, context=ctx,
@@ -191,8 +216,8 @@ def carry_over_argus(ci: str) -> list[Image]:
             test_command=str(((named.get("Tests") or {}).get("env") or {}).get("TEST_COMMAND", "")),
             smoke=smoke is not None,
             smoke_env=str(((smoke or {}).get("env") or {}).get("SMOKE_ENV", "")),
-            build_args="\n".join(a.strip() for a in args),
-            branch=push.group(1) if push else ""))
+            build_args=_safe_build_args(str(build.get("build-args", ""))),
+            branch=_safe_branch(push.group(1)) if push else ""))
     return out
 
 
@@ -202,13 +227,13 @@ def _q(s: str) -> str:
 
 
 def _job(i: Image, default: str) -> str:
-    branch = i.branch or default
+    branch = _safe_branch(i.branch) or _safe_branch(default) or "main"
+    build_args = _safe_build_args(i.build_args)
     lines = [
         f"  {i.job}:",
         "    runs-on: ubuntu-24.04",
         "    permissions:",
         "      contents: read",
-        f"      packages: write   # push to GHCR from {branch}",
         "    env:",
         f"      IMAGE: {_q(i.image)}",
         "    steps:",
@@ -239,7 +264,7 @@ def _job(i: Image, default: str) -> str:
         "          build-args: |",
         "            COMMIT=${{ github.sha }}",
     ]
-    lines += [f"            {a}" for a in i.build_args.splitlines() if a.strip()]
+    lines += [f"            {a}" for a in build_args.splitlines() if a.strip()]
     lines += [
         f"          cache-from: type=gha,scope={i.job}-${{{{ steps.week.outputs.week }}}}",
         f"          cache-to: type=gha,scope={i.job}-${{{{ steps.week.outputs.week }}}},mode=max",
@@ -266,7 +291,7 @@ def _job(i: Image, default: str) -> str:
             "            exit 1",
             "          fi",
             "          printf '%s\\n' \"$SMOKE_ENV\" > smoke.env",
-            "          docker run -d --name smoke --env-file smoke.env app:ci",
+            "          docker run -d --name smoke --cap-drop ALL --security-opt no-new-privileges --env-file smoke.env app:ci",
             "          for i in $(seq 1 60); do",
             "            s=$(docker inspect -f '{{.State.Health.Status}}' smoke)",
             "            [ \"$s\" = healthy ] && { echo \"healthy after ${i}x2 s\"; exit 0; }",
@@ -287,8 +312,36 @@ def _job(i: Image, default: str) -> str:
         "          ignore-unfixed: true",
         "          exit-code: \"1\"",
         "",
+        f"  {i.job}-push:",
+        f"    needs: [{i.job}]",
+        f"    if: github.ref == 'refs/heads/{branch}' && github.event_name != 'pull_request'",
+        "    runs-on: ubuntu-24.04",
+        "    permissions:",
+        "      contents: read",
+        f"      packages: write   # push to GHCR from {branch}",
+        "    env:",
+        f"      IMAGE: {_q(i.image)}",
+        "    steps:",
+        f"      - uses: {CHECKOUT}",
+        "        with:",
+        "          persist-credentials: false",
+        f"      - uses: {BUILDX}",
+        "      - id: week",
+        "        run: echo \"week=$(date -u +%G-W%V)\" >> \"$GITHUB_OUTPUT\"",
+        "      - name: Build from cache",
+        f"        uses: {BUILD}",
+        "        with:",
+        f"          context: {_q(i.context)}",
+        f"          file: {_q(posixpath.join(i.context, i.dockerfile))}",
+        "          load: true",
+        "          tags: app:ci",
+        "          build-args: |",
+        "            COMMIT=${{ github.sha }}",
+    ]
+    lines += [f"            {a}" for a in build_args.splitlines() if a.strip()]
+    lines += [
+        f"          cache-from: type=gha,scope={i.job}-${{{{ steps.week.outputs.week }}}}",
         "      - name: Push to GHCR",
-        f"        if: github.ref == 'refs/heads/{branch}' && github.event_name != 'pull_request'",
         "        env:",
         "          GH_TOKEN: ${{ github.token }}",
         "        run: |",
@@ -303,8 +356,9 @@ def _job(i: Image, default: str) -> str:
 
 
 def render_ci(images: list[Image], default: str) -> str:
-    branches = sorted({default} | {i.branch for i in images if i.branch},
-                      key=lambda b: (b != default, b))
+    safe_default = _safe_branch(default) or "main"
+    branches = sorted({safe_default} | {_safe_branch(i.branch) for i in images if _safe_branch(i.branch)},
+                      key=lambda b: (b != safe_default, b))
     names = ", ".join(i.image.rsplit("/", 1)[-1] for i in images)
     head = f"""{MARK}{VERSION}). Argus opened this as a pull request; edit it as
 # you like. Argus offers updates to it while this first line stays.
@@ -315,7 +369,7 @@ def render_ci(images: list[Image], default: str) -> str:
 #                   CRITICAL fail the build)
 #   Dependabot PRs  once every image passes: patch and minor updates merge,
 #                   majors get the {LABEL} label and wait for you
-#   {default:<15} the same checks, then each image goes to GHCR as sha-<7 chars>
+#   {safe_default:<15} the same checks, then each image goes to GHCR as sha-<7 chars>
 #
 # Values reach shell steps through env, never by ${{{{ }}}} inside a script.
 
@@ -324,25 +378,35 @@ name: ci
 on:
   pull_request:
   push:
-    branches: [{", ".join(branches)}]
+    branches: [{", ".join(_q(b) for b in branches)}]
   workflow_dispatch:
 
-# Each job asks for what it needs: the jobs that build a pull request's code
-# can push images only, and only the gate, which runs none of it, can merge.
+# Each job asks for what it needs: build/test jobs hold contents:read only,
+# separate push jobs hold packages:write on non-PR pushes, and only the gate
+# can merge.
 permissions:
   contents: read
 
 jobs:
 """
-    jobs = "\n\n".join(_job(i, default) for i in images)
+    jobs = "\n\n".join(_job(i, safe_default) for i in images)
     needs = ", ".join(i.job for i in images)
     find = """          set -eu
           # The update's kind, from Dependabot's own commits (the lines fetch-metadata
           # reads): the largest change across every package it bumps.
           owner=${GITHUB_REPOSITORY%%/*}
-          pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls?head=$owner:$BRANCH&state=open" \\
+          pr=$(gh api -X GET "repos/$GITHUB_REPOSITORY/pulls" \\
+            -f head="$owner:$BRANCH" -f state=open \\
             --jq '[.[] | select(.user.login == "dependabot[bot]")][0].number // empty')
           [ -n "$pr" ] || { echo "No open Dependabot pull request for $BRANCH"; exit 0; }
+          other=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$pr/commits" \\
+            --jq '[.[] | select(.author.login != "dependabot[bot]" and .author.login != "github-actions[bot]")] | length')
+          if [ -n "$other" ] && [ "$other" != 0 ]; then
+            echo "PR #$pr contains commits from other authors; skipping auto-merge"
+            echo "pr=$pr" >> "$GITHUB_OUTPUT"
+            echo "kind=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           types=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$pr/commits" \\
             --jq '.[] | select(.author.login == "dependabot[bot]") | .commit.message' \\
             | grep -o 'version-update:semver-[a-z]*' || true)
@@ -357,6 +421,7 @@ jobs:
               from=${pair% *} to=${pair#* }
               part() { v=$1.0.0; v=${v#*.}; echo "${v%%.*}"; }  # the minor of 1.2.3 is 2
               if [ "${from%%.*}" != "${to%%.*}" ]; then kind=major
+              elif [ "${from%%.*}" = 0 ] && [ "$(part "$from")" != "$(part "$to")" ]; then kind=major
               elif [ "$(part "$from")" != "$(part "$to")" ]; then kind=minor
               else kind=patch; fi
             fi
@@ -377,7 +442,7 @@ jobs:
     permissions:
       contents: write       # merge Dependabot PRs
       pull-requests: write  # ...and label majors
-      actions: write        # start the {default} build after merging
+      actions: write        # start the {safe_default} build after merging
     steps:
       - name: Which update
         id: meta
@@ -388,12 +453,13 @@ jobs:
 {find}
 
       # A merge made with GITHUB_TOKEN starts no push workflow, so the gate starts
-      # the {default} build itself (dispatch is the documented exception).
-      - name: Merge patch and minor updates, then build {default}
+      # the {safe_default} build itself (dispatch is the documented exception).
+      - name: Merge patch and minor updates, then build {safe_default}
         if: steps.meta.outputs.kind == 'patch' || steps.meta.outputs.kind == 'minor'
         env:
           GH_TOKEN: ${{{{ github.token }}}}
           PR: ${{{{ steps.meta.outputs.pr }}}}
+          HEAD_SHA: ${{{{ github.event.pull_request.head.sha || github.sha }}}}
           UPDATE: ${{{{ steps.meta.outputs.kind }}}}
         run: |
           set -eu
@@ -403,14 +469,14 @@ jobs:
           merged=
           for try in 1 2 3 4 5 6; do
             for how in squash merge rebase; do
-              if out=$(gh pr merge "$PR" --repo "$GITHUB_REPOSITORY" --$how --delete-branch 2>&1); then merged=$how; break 2; fi
+              if out=$(gh pr merge "$PR" --repo "$GITHUB_REPOSITORY" --$how --delete-branch --match-head-commit "$HEAD_SHA" 2>&1); then merged=$how; break 2; fi
               case $out in *"not allowed"*) ;; *) break ;; esac
             done
             echo "Merge attempt $try: $out"; sleep 20
           done
           [ -n "$merged" ] || {{ echo "::error::Could not merge #$PR: $out"; exit 1; }}
-          gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref {_q(default)}
-          echo "### Merged #$PR ($UPDATE) and started the {default} build" >> "$GITHUB_STEP_SUMMARY"
+          gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref {_q(safe_default)}
+          echo "### Merged #$PR ($UPDATE) and started the {safe_default} build" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Majors wait for you
         if: steps.meta.outputs.kind == 'major'
@@ -422,18 +488,18 @@ jobs:
             --description "A major update: merge it after a look" 2>/dev/null || true
           gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --add-label {LABEL}
 
-  # A patch or minor update that failed after being built on an older {default}
+  # A patch or minor update that failed after being built on an older {safe_default}
   # gets one more try on the current one: Dependabot opens several at once, and
   # the one merged a moment ago (a new base image, say) may be all this one
-  # lacked. The gate's token cannot start CI by pushing, so it merges {default} into
-  # the branch, then starts the run itself. A failure on the current {default} is
+  # lacked. The gate's token cannot start CI by pushing, so it merges {safe_default} into
+  # the branch, then starts the run itself. A failure on the current {safe_default} is
   # the update's own, and stays for you.
   retry:
     needs: [{needs}]
     if: failure() && github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]'
     runs-on: ubuntu-24.04
     permissions:
-      contents: write       # merge {default} into the update's branch
+      contents: write       # merge {safe_default} into the update's branch
       pull-requests: write
       actions: write        # start CI on that branch
     steps:
@@ -445,7 +511,7 @@ jobs:
         run: |
 {find}
 
-      - name: Try again on the current {default}
+      - name: Try again on the current {safe_default}
         if: steps.meta.outputs.kind == 'patch' || steps.meta.outputs.kind == 'minor'
         env:
           GH_TOKEN: ${{{{ github.token }}}}
@@ -456,7 +522,8 @@ jobs:
           HEAD_SHA: ${{{{ github.event.pull_request.head.sha }}}}
         run: |
           set -eu
-          now=$(gh api "repos/$GITHUB_REPOSITORY/branches/$BASE" --jq .commit.sha)
+          base_enc=$(jq -rn --arg s "$BASE" '$s|@uri')
+          now=$(gh api "repos/$GITHUB_REPOSITORY/branches/$base_enc" --jq .commit.sha)
           if [ "$now" = "$BUILT_ON" ]; then
             echo "Built on the current $BASE: the failure is the update's own."; exit 0
           fi
@@ -561,7 +628,7 @@ def pr_body(p: Plan) -> str:
                       for i in p.images)
     notes = "\n".join(f"- {n}" for n in p.notes)
     update = ("" if p.kind != "argus" else f"""
-**New in version {VERSION}:** a patch or minor update that failed after being built on an older default branch tries once more on the current one, so an update that only needed another (a new base image, say) merges without anyone pressing anything. Since version 3, each job holds only the token it needs, checkout leaves no token in `.git`, and Dependabot waits 7 days before offering a new release (security updates do not wait).
+**New in version {VERSION}:** image pushes run in a separate job after build, tests, smoke and Trivy pass, so no step running pull-request code holds `packages: write`. Smoke containers drop Linux capabilities and forbid privilege escalation, and the merge gate checks commit authorship, pins merges to the tested head commit, and treats `0.x` minor bumps as major.
 """)
     return f"""Argus opened this from its Updates page.
 {update}
