@@ -171,6 +171,16 @@ func TestPolicyRefusesBeforeWriting(t *testing.T) {
 	if !d.Apply(&DeployPlan{Stacks: []StackSpec{stack("d1", "v1")}}) {
 		t.Fatal("did not retry after the host's policy changed")
 	}
+	// A companion upgrade also re-evaluates a previously refused stack once.
+	prevVer := version
+	t.Cleanup(func() { version = prevVer })
+	version = prevVer + "-next"
+	if !d.Apply(&DeployPlan{Stacks: []StackSpec{stack("d1", "v1")}}) {
+		t.Fatal("did not retry refused stack after companion version changed")
+	}
+	if d.Apply(&DeployPlan{Stacks: []StackSpec{stack("d1", "v1")}}) {
+		t.Fatal("retried refused stack twice on the same companion version")
+	}
 }
 
 func TestUnsafePathsAndABrokenPolicyRefuse(t *testing.T) {

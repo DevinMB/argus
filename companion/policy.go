@@ -188,12 +188,20 @@ func (p *Policy) Check(config []byte, stage, dir string) []string {
 			}
 		}
 		for _, o := range s.SecurityOpt {
-			flat := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(o)), ":", "=")
+			trimmed := strings.TrimSpace(o)
+			flat := strings.ReplaceAll(strings.ToLower(trimmed), ":", "=")
 			if strings.Contains(flat, "unconfined") || flat == "label=disable" || strings.Contains(flat, "spc_t") {
 				no("security_opt " + o)
 			} else if strings.HasPrefix(flat, "seccomp=") {
-				prof := strings.TrimSpace(o[len("seccomp="):])
+				prof := strings.TrimSpace(trimmed[len("seccomp="):])
 				if prof != "builtin" {
+					if !filepath.IsAbs(prof) {
+						if stage != "" {
+							prof = filepath.Join(stage, prof)
+						} else if dir != "" {
+							prof = filepath.Join(dir, prof)
+						}
+					}
 					if why := p.bindIn(prof, true, stage, dir); why != "" {
 						no("security_opt " + o)
 					}

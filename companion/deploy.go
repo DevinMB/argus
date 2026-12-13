@@ -163,10 +163,10 @@ func (d *Deployer) Apply(plan *DeployPlan) bool {
 	}
 	if d.PolicyPath != "" { // re-read each time: a change on the host applies at once
 		d.Policy, d.PolicyErr = loadPolicy(d.PolicyPath)
-		d.policyHash = ""
+		d.policyHash = version + ":"
 		if b, err := os.ReadFile(d.PolicyPath); err == nil {
 			sum := sha256.Sum256(b)
-			d.policyHash = hex.EncodeToString(sum[:])
+			d.policyHash = version + ":" + hex.EncodeToString(sum[:])
 		}
 	}
 	s := d.load()

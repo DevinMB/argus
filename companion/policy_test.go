@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -41,6 +43,7 @@ func TestThePolicyRefusesEveryWayToTheHost(t *testing.T) {
 		"container net namespace":  {`{"services":{"web":{"image":"a","network_mode":"container:other"}}}`, "web: network of another container"},
 		"SELinux spc_t":            {`{"services":{"web":{"image":"a","security_opt":["label=type:spc_t"]}}}`, "web: security_opt label=type:spc_t"},
 		"seccomp host path":        {`{"services":{"web":{"image":"a","security_opt":["seccomp=/etc/shadow"]}}}`, "web: security_opt seccomp=/etc/shadow"},
+		"seccomp relative escape":  {`{"services":{"web":{"image":"a","security_opt":["seccomp=../../../../etc/shadow"]}}}`, "web: security_opt seccomp=../../../../etc/shadow"},
 		"overlay local volume": {`{"services":{"web":{"image":"a"}},
 			"volumes":{"ov":{"driver":"local","driver_opts":{"type":"overlay","o":"lowerdir=/,upperdir=/tmp/u,workdir=/tmp/w","device":"overlay"}}}}`, "volume ov: local volume type overlay"},
 		"block device volume": {`{"services":{"web":{"image":"a"}},
@@ -63,7 +66,7 @@ func TestThePolicyLetsOrdinaryStacksThrough(t *testing.T) {
 	config := `{"name":"web","x-common":{},"networks":{"default":{"name":"web_default"}},
 	  "services":{"web":{"image":"a","restart":"unless-stopped","mem_limit":"1073741824","shm_size":"268435456",
 	    "cap_drop":["ALL"],"cap_add":["CHOWN"],"read_only":true,"tmpfs":["/tmp"],"user":"1000:1000",
-	    "security_opt":["seccomp=` + stage + `/seccomp.json","no-new-privileges:true"],
+	    "security_opt":["seccomp=seccomp_profile.json","seccomp=` + stage + `/seccomp.json","no-new-privileges:true"],
 	    "healthcheck":{"test":["CMD","true"]},"logging":{"driver":"json-file"},"x-note":"hi",
 	    "volumes":[{"type":"volume","source":"data","target":"/data"},
 	               {"type":"bind","source":"` + stage + `/conf","target":"/conf","read_only":true},
@@ -104,5 +107,18 @@ func TestFilesComposeReadsFollowTheBindRules(t *testing.T) {
 		"web: a file read from /root/labels"}
 	if strings.Join(bad, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("got %q\nwant %q", bad, want)
+	}
+}
+
+func TestRelativeSeccompSymlinkEscapeIsRefused(t *testing.T) {
+	dir := t.TempDir()
+	st := t.TempDir()
+	if err := os.Symlink("/etc/passwd", filepath.Join(dir, "evil.json")); err != nil {
+		t.Fatal(err)
+	}
+	cfg := `{"services":{"web":{"image":"a","security_opt":["seccomp=evil.json"]}}}`
+	bad := defaultPolicy().Check([]byte(cfg), st, dir)
+	if len(bad) == 0 || !strings.Contains(bad[0], "security_opt seccomp=evil.json") {
+		t.Fatalf("expected symlink seccomp escape refusal, got %q", bad)
 	}
 }
