@@ -381,3 +381,59 @@ def test_a_backup_argus_cannot_see_is_the_owners_word_shown_as_such(env):
     assert r.json()["safety"]["net"] == (
         "a backup outside Argus (your word): Sunday snapshot on Chris's Proxmox, to the UNAS")
     assert report(c, tok, local=TUE_0305)["patch"]["run"]
+
+
+def test_server_reboot_patch_fails_if_a_guest_check_stays_down(env):
+    """After a Proxmox server patches and reboots, a guest check that was up
+    beforehand and stays down flips the server's patch result to failed, while
+    paused or already-down checks are ignored."""
+    from argus.probes import Result
+    c, csrf, rt, clock = env
+    rt.apply_text(
+        "checks:\n"
+        "  - {name: vault, kind: http, target: 'https://vault.example/'}\n"
+        "  - {name: notes, kind: http, target: 'http://10.0.0.21:8080/'}\n"
+        "  - {name: paused-app, kind: http, target: 'https://paused.example/'}\n"
+    )
+    pve = enroll(c, csrf, "pve1")
+    enroll(c, csrf, "vault")
+    enroll(c, csrf, "notes")
+    enroll(c, csrf, "paused-app")
+    # Record vault and notes healthy before the reboot; pause paused-app.
+    rt.store.record("vault", Result(True, 0.05), clock.now - 120)
+    rt.store.record("notes", Result(True, 0.05), clock.now - 120)
+    rt.store.pause("paused-app", "off on purpose", "resumed", clock.now - 120)
+
+    px = {"node": "pve1", "guests": [
+        {"vmid": 106, "name": "vault", "type": "lxc", "status": "running",
+         "backup": {"at": clock.now - 3600, "storage": "nas"}},
+        {"vmid": 107, "name": "notes", "type": "lxc", "status": "running",
+         "backup": {"at": clock.now - 3600, "storage": "nas"}},
+        {"vmid": 108, "name": "paused-app", "type": "lxc", "status": "running",
+         "backup": {"at": clock.now - 3600, "storage": "nas"}},
+    ]}
+    report(c, pve, proxmox=px)
+    r = c.put("/api/patching/pve1", headers=csrf, json={**PLAN, "backup": "pve:guests"})
+    assert r.status_code == 200
+    run_id = report(c, pve, proxmox=px, local=TUE_0305)["patch"]["run"]
+
+    # Server reboots and reports ok; notes comes back up, vault fails.
+    clock.now += 60
+    summary = "updated 12 package(s), rebooted, everything came back"
+    report(c, pve, proxmox=px, patch={"run": run_id, "state": "ok", "summary": summary})
+    clock.now += 60
+    rt.store.record("notes", Result(True, 0.05), clock.now)
+    rt.store.record("vault", Result(False, 0.1, "connection refused"), clock.now)
+    # Still within the 5-minute grace window: not judged failed yet.
+    assert c.app.state.patching.runs("pve1", 1)[0]["result"] == "ok"
+
+    # Past the grace window: vault stayed down, so pve1's patch run honestly flips to failed.
+    clock.now += 300
+    probs = c.app.state.patching.problems(["pve1"])
+    last = c.app.state.patching.runs("pve1", 1)[0]
+    assert last["result"] == "failed"
+    assert "everything came back" not in last["summary"]
+    assert "guest check(s) did not come back: vault" in last["summary"]
+    assert "notes" not in last["summary"] and "paused-app" not in last["summary"]
+    assert any(k == "patch:pve1" and "vault" in detail for k, _, detail in probs)
+
