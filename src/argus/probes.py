@@ -87,7 +87,8 @@ async def _tcp(check: Check) -> str:
 async def _ping(check: Check) -> str:
     # iputils ping: -c 1 one echo, -W whole seconds to wait for the reply.
     proc = await asyncio.create_subprocess_exec(
-        "ping", "-n", "-q", "-c", "1", "-W", str(max(1, math.ceil(check.timeout))), check.target,
+        "ping", "-n", "-q", "-c", "1", "-W", str(max(1, math.ceil(check.timeout))), "--",
+        check.target,
         stdout=asyncio.subprocess.DEVNULL,
         stderr=asyncio.subprocess.PIPE,
     )

@@ -144,8 +144,11 @@ class Auth:
         """The admin's password again, for the most sensitive actions (an export of
         every secret). Rate-limited like a sign-in."""
         self._throttle(address)
+        stored = self.settings.get(HASH_KEY)
+        if stored is None:
+            raise AuthError(409, "no admin password yet")
         try:
-            self.hasher.verify(self.settings.get(HASH_KEY), password)
+            self.hasher.verify(stored, password)
         except (VerificationError, InvalidHashError):
             self._failed(address)
             raise AuthError(403, "the password is wrong") from None
@@ -153,8 +156,11 @@ class Auth:
     def change_password(self, token: str, current: str, new: str, address: str) -> str:
         """Signs out every other session; returns a fresh one for this browser."""
         self._throttle(address)
+        stored = self.settings.get(HASH_KEY)
+        if stored is None:
+            raise AuthError(409, "no admin password yet")
         try:
-            self.hasher.verify(self.settings.get(HASH_KEY), current)
+            self.hasher.verify(stored, current)
         except (VerificationError, InvalidHashError):
             self._failed(address)
             raise AuthError(403, "the current password is wrong") from None
@@ -203,7 +209,18 @@ class Auth:
         now = self.clock()
         self._fails.setdefault(address, deque()).append(now)
         self._all_fails.append(now)
-        if len(self._fails) > 10_000:  # bound memory under a scan
-            self._fails.clear()
+        if len(self._fails) > 10_000:  # prune expired entries first, then oldest
+            for addr in [a for a, q in self._fails.items() if not self._recent(q)]:
+                del self._fails[addr]
+            if len(self._fails) > 10_000:
+                drop = len(self._fails) - 5_000
+                for addr in sorted(self._fails, key=lambda a: self._fails[a][-1])[:drop]:
+                    del self._fails[addr]
         if len(self._known) > 1000:
-            self._known.clear()
+            cutoff = now - SESSION_DAYS * 86400
+            for addr in [a for a, ts in self._known.items() if ts < cutoff]:
+                del self._known[addr]
+            if len(self._known) > 1000:
+                oldest = sorted(self._known, key=self._known.__getitem__)[:len(self._known) - 500]
+                for addr in oldest:
+                    del self._known[addr]

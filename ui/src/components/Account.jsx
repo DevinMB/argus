@@ -10,6 +10,7 @@ function Backup({ session }) {
   const [phrase, setPhrase] = useState("");
   const [again, setAgain] = useState("");
   const [file, setFile] = useState(null);
+  const [rpassword, setRpassword] = useState("");
   const [rphrase, setRphrase] = useState("");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState(null);
@@ -42,8 +43,8 @@ function Backup({ session }) {
     setBusy(true);
     try {
       const data = await file.text();
-      const out = await send("POST", "/api/import", { data, passphrase: rphrase }, session.csrf);
-      setMode(null);
+      const out = await send("POST", "/api/import", { password: rpassword, data, passphrase: rphrase }, session.csrf);
+      setRpassword(""); setRphrase(""); setMode(null);
       setMsg(`Restored ${out.hosts} host(s) and ${out.secrets} secret(s).${out.restart ? " Restart Argus to use the restored certificate." : ""} Sign in with the restored install's password.`);
       setTimeout(() => window.location.reload(), 4000);
     } catch (err) {
@@ -81,6 +82,8 @@ function Backup({ session }) {
       )}
       {mode === "restore" && (
         <form onSubmit={restore} className="form-grid settings-subform">
+          <label className="field"><span>Admin password</span>
+            <input type="password" value={rpassword} onChange={(e) => setRpassword(e.target.value)} autoComplete="current-password" required autoFocus /></label>
           <label className="field"><span>Export file</span>
             <input type="file" accept="application/json,.json" onChange={(e) => setFile(e.target.files[0])} required /></label>
           <label className="field"><span>Its passphrase</span>
@@ -88,8 +91,9 @@ function Backup({ session }) {
           <p className="small st-failing wide">This replaces this install's settings, secrets and hosts.</p>
           <div className="actions wide">
             <button className="btn" disabled={busy}>{busy ? "Restoring…" : "Restore"}</button>
-            <button type="button" className="btn btn-quiet" disabled={busy} onClick={() => { setMode(null); setError(null); }}>Cancel</button>
+            <button type="button" className="btn btn-quiet" disabled={busy} onClick={() => { setMode(null); setError(null); setRpassword(""); }}>Cancel</button>
           </div>
+          <input type="text" name="username" value="admin" autoComplete="username" readOnly hidden />
         </form>
       )}
       {msg && <p className="form-ok" role="status">{msg}</p>}
