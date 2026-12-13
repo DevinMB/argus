@@ -5,11 +5,13 @@ import { UsageDiary } from "./Diary.jsx";
 
 // Argus's own backup: an encrypted export, and restoring one.
 function Backup({ session }) {
+  const [mode, setMode] = useState(null); // null, "export" or "restore"
   const [password, setPassword] = useState("");
   const [phrase, setPhrase] = useState("");
   const [again, setAgain] = useState("");
   const [file, setFile] = useState(null);
   const [rphrase, setRphrase] = useState("");
+  const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState(null);
   const [error, setError] = useState(null);
 
@@ -17,6 +19,7 @@ function Backup({ session }) {
     e.preventDefault();
     setError(null); setMsg(null);
     if (phrase !== again) return setError("The two passphrases differ.");
+    setBusy(true);
     try {
       const blob = await send("POST", "/api/export", { password, passphrase: phrase }, session.csrf);
       const url = URL.createObjectURL(new Blob([JSON.stringify(blob, null, 1)], { type: "application/json" }));
@@ -25,22 +28,27 @@ function Backup({ session }) {
       a.download = `argus-export-${new Date().toISOString().slice(0, 10)}.json`;
       a.click();
       URL.revokeObjectURL(url);
-      setPassword(""); setPhrase(""); setAgain("");
+      setPassword(""); setPhrase(""); setAgain(""); setMode(null);
       setMsg("Exported. Keep the file somewhere other than this host, and the passphrase somewhere other than the file.");
     } catch (err) {
       setError(err.message);
+    } finally {
+      setBusy(false);
     }
   };
   const restore = async (e) => {
     e.preventDefault();
     setError(null); setMsg(null);
+    setBusy(true);
     try {
       const data = await file.text();
       const out = await send("POST", "/api/import", { data, passphrase: rphrase }, session.csrf);
+      setMode(null);
       setMsg(`Restored ${out.hosts} host(s) and ${out.secrets} secret(s).${out.restart ? " Restart Argus to use the restored certificate." : ""} Sign in with the restored install's password.`);
       setTimeout(() => window.location.reload(), 4000);
     } catch (err) {
       setError(err.message);
+      setBusy(false);
     }
   };
   return (
@@ -48,30 +56,42 @@ function Backup({ session }) {
       <h2 className="eyebrow">Back up Argus</h2>
       <p className="muted">
         One encrypted file with Argus's settings, secrets, hosts and certificate, so a new install
-        carries on where this one stopped. Without it, losing this volume means setting up alerts,
-        GitHub and every host again.
+        carries on where this one stopped.
       </p>
-      <form onSubmit={take} className="form-grid">
-        <input type="text" name="username" value="admin" autoComplete="username" readOnly hidden />
-        <label className="field"><span>Admin password</span>
-          <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" required /></label>
-        <label className="field"><span>A passphrase for the file</span>
-          <input type="password" value={phrase} onChange={(e) => setPhrase(e.target.value)} autoComplete="new-password" minLength={12} required /></label>
-        <label className="field"><span>The passphrase again</span>
-          <input type="password" value={again} onChange={(e) => setAgain(e.target.value)} autoComplete="new-password" required /></label>
-        <div className="actions wide"><button className="btn btn-primary">Export</button></div>
-      </form>
-      <details>
-        <summary className="small">Restore from an export</summary>
-        <form onSubmit={restore} className="form-grid">
+      {!mode && (
+        <div className="actions">
+          <button className="btn" onClick={() => { setError(null); setMsg(null); setMode("export"); }}>Export backup…</button>
+          <button className="btn btn-quiet" onClick={() => { setError(null); setMsg(null); setMode("restore"); }}>Restore from export…</button>
+        </div>
+      )}
+      {mode === "export" && (
+        <form onSubmit={take} className="form-grid settings-subform">
+          <label className="field"><span>Admin password</span>
+            <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" required autoFocus /></label>
+          <label className="field"><span>A passphrase for the file</span>
+            <input type="password" value={phrase} onChange={(e) => setPhrase(e.target.value)} autoComplete="new-password" minLength={12} required /></label>
+          <label className="field"><span>The passphrase again</span>
+            <input type="password" value={again} onChange={(e) => setAgain(e.target.value)} autoComplete="new-password" required /></label>
+          <div className="actions wide">
+            <button className="btn btn-primary" disabled={busy}>{busy ? "Exporting…" : "Export"}</button>
+            <button type="button" className="btn btn-quiet" disabled={busy} onClick={() => { setMode(null); setError(null); }}>Cancel</button>
+          </div>
+          <input type="text" name="username" value="admin" autoComplete="username" readOnly hidden />
+        </form>
+      )}
+      {mode === "restore" && (
+        <form onSubmit={restore} className="form-grid settings-subform">
           <label className="field"><span>Export file</span>
             <input type="file" accept="application/json,.json" onChange={(e) => setFile(e.target.files[0])} required /></label>
           <label className="field"><span>Its passphrase</span>
             <input type="password" value={rphrase} onChange={(e) => setRphrase(e.target.value)} autoComplete="off" required /></label>
           <p className="small st-failing wide">This replaces this install's settings, secrets and hosts.</p>
-          <div className="actions wide"><button className="btn">Restore</button></div>
+          <div className="actions wide">
+            <button className="btn" disabled={busy}>{busy ? "Restoring…" : "Restore"}</button>
+            <button type="button" className="btn btn-quiet" disabled={busy} onClick={() => { setMode(null); setError(null); }}>Cancel</button>
+          </div>
         </form>
-      </details>
+      )}
       {msg && <p className="form-ok" role="status">{msg}</p>}
       {error && <p className="form-error" role="alert">{error}</p>}
     </div>
@@ -258,35 +278,56 @@ function ArgusVersion({ session, onUpdating }) {
 }
 
 export default function Account({ session, onSession, onDiary, onUpdating }) {
+  const [pwOpen, setPwOpen] = useState(false);
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
-  const [msg, setMsg] = useState(null);
-  const [error, setError] = useState(null);
+  const [pwBusy, setPwBusy] = useState(false);
+  const [pwMsg, setPwMsg] = useState(null);
+  const [pwError, setPwError] = useState(null);
+  const [accessError, setAccessError] = useState(null);
 
-  const run = async (fn, ok) => {
-    setError(null);
-    setMsg(null);
+  const change = async (e) => {
+    e.preventDefault();
+    setPwBusy(true);
+    setPwError(null);
+    setPwMsg(null);
     try {
-      onSession(await fn());
-      if (ok) setMsg(ok);
-      return true;
-    } catch (e) {
-      setError(e.message);
-      return false;
+      onSession(await send("POST", "/api/password", { current, new: next }, session.csrf));
+      setCurrent("");
+      setNext("");
+      setPwOpen(false);
+      setPwMsg("Password changed. Other browsers are signed out.");
+    } catch (err) {
+      setPwError(err.message);
+    } finally {
+      setPwBusy(false);
     }
   };
 
-  const change = (e) => {
-    e.preventDefault();
-    run(() => send("POST", "/api/password", { current, new: next }, session.csrf),
-        "Password changed. Other browsers are signed out.").then((done) => {
-      if (done) { setCurrent(""); setNext(""); }
-    });
+  const toggleAccess = async (checked) => {
+    setAccessError(null);
+    try {
+      onSession(await send("PUT", "/api/access", { view_requires_login: checked }, session.csrf));
+    } catch (err) {
+      setAccessError(err.message);
+    }
+  };
+
+  const signOut = async () => {
+    setAccessError(null);
+    try {
+      onSession(await send("POST", "/api/logout", {}, session.csrf));
+    } catch (err) {
+      setAccessError(err.message);
+    }
   };
 
   return (
     <section className="settings">
-      <h1>Account</h1>
+      <div className="settings-head">
+        <h1>Account</h1>
+        <button className="btn btn-small" onClick={signOut}>Sign out</button>
+      </div>
 
       <ArgusVersion session={session} onUpdating={onUpdating} />
 
@@ -294,8 +335,7 @@ export default function Account({ session, onSession, onDiary, onUpdating }) {
         <h2 className="eyebrow">Who can see the dashboard</h2>
         <label className="toggle">
           <input type="checkbox" checked={session.view_requires_login}
-                 onChange={(e) => run(() => send("PUT", "/api/access",
-                   { view_requires_login: e.target.checked }, session.csrf))} />
+                 onChange={(e) => toggleAccess(e.target.checked)} />
           <span>
             <strong>Require sign-in to view</strong>
             <small>
@@ -305,44 +345,49 @@ export default function Account({ session, onSession, onDiary, onUpdating }) {
             </small>
           </span>
         </label>
+        {accessError && <p className="form-error" role="alert">{accessError}</p>}
       </div>
 
-      <form className="panel" onSubmit={change}>
-        <h2 className="eyebrow">Change password</h2>
-        <input type="text" name="username" value="admin" autoComplete="username" readOnly hidden />
-        <label className="field">
-          <span>Current password</span>
-          <input type="password" value={current} onChange={(e) => setCurrent(e.target.value)}
-                 autoComplete="current-password" required />
-        </label>
-        <label className="field">
-          <span>New password</span>
-          <input type="password" value={next} onChange={(e) => setNext(e.target.value)}
-                 autoComplete="new-password" minLength={10} required />
-          <small>At least 10 characters. Changing it signs out every other browser.</small>
-        </label>
-        <div className="actions">
-          <button className="btn">Change password</button>
-        </div>
-      </form>
+      <div className="panel">
+        <h2 className="eyebrow">Admin password</h2>
+        <p className="muted">Change the password that signs into Argus. Other browsers are signed out at once.</p>
+        {!pwOpen ? (
+          <div className="actions">
+            <button className="btn" onClick={() => { setPwOpen(true); setPwMsg(null); setPwError(null); }}>Change password…</button>
+          </div>
+        ) : (
+          <form className="form-grid settings-subform" onSubmit={change}>
+            <label className="field">
+              <span>Current password</span>
+              <input type="password" value={current} onChange={(e) => setCurrent(e.target.value)}
+                     autoComplete="current-password" required autoFocus />
+            </label>
+            <label className="field">
+              <span>New password</span>
+              <input type="password" value={next} onChange={(e) => setNext(e.target.value)}
+                     autoComplete="new-password" minLength={10} required />
+              <small>At least 10 characters.</small>
+            </label>
+            <div className="actions wide">
+              <button className="btn btn-primary" disabled={pwBusy}>{pwBusy ? "Saving…" : "Save password"}</button>
+              <button type="button" className="btn btn-quiet" disabled={pwBusy}
+                      onClick={() => { setPwOpen(false); setPwError(null); setCurrent(""); setNext(""); }}>Cancel</button>
+            </div>
+            <input type="text" name="username" value="admin" autoComplete="username" readOnly hidden />
+          </form>
+        )}
+        {pwMsg && <p className="form-ok" role="status">{pwMsg}</p>}
+        {pwError && <p className="form-error" role="alert">{pwError}</p>}
+      </div>
 
       <Backup session={session} />
 
       <UsageDiary session={session} onChange={onDiary} />
 
-      {msg && <p className="form-ok" role="status">{msg}</p>}
-      {error && <p className="form-error" role="alert">{error}</p>}
-
-      <div className="panel">
+      <div className="panel panel-danger-soft">
         <h2 className="eyebrow">Leave Argus</h2>
         <p className="muted">Take your stacks with you, remove Argus from every host, and keep a way back with an export.</p>
         <div className="actions"><a className="btn btn-quiet-danger" href="#/leave">Leave Argus</a></div>
-      </div>
-
-      <div className="actions">
-        <button className="btn" onClick={() => run(() => send("POST", "/api/logout", {}, session.csrf))}>
-          Sign out
-        </button>
       </div>
     </section>
   );
