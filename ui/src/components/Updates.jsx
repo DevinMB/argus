@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { send } from "../api.js";
 import Pipeline, { pipelineBehind } from "./Pipeline.jsx";
 import Track from "./Track.jsx";
 import {
@@ -80,22 +81,75 @@ function Board({ rows }) {
   );
 }
 
-// Repos on an older version of Argus's pipeline: one line, with a link to each,
-// where Update the pipeline opens the pull request.
-function PipelineBehind({ repos }) {
+// Repos on an older version of Argus's pipeline: one line with links, plus an
+// "Update all" button when signed in to open every pipeline PR in sequence.
+function PipelineBehind({ repos, csrf }) {
   const behind = repos.filter((r) => pipelineBehind(r.pipeline));
-  if (!behind.length) return null;
-  const latest = behind[0].pipeline.latest;
+  const [busy, setBusy] = useState(null); // { i, total, name }
+  const [opened, setOpened] = useState([]); // [{ name, url }]
+  const [errors, setErrors] = useState([]);
+  if (!behind.length && !opened.length) return null;
+  const latest = behind[0]?.pipeline?.latest;
+  const updateAll = async () => {
+    setErrors([]);
+    const done = [];
+    const errs = [];
+    for (let i = 0; i < behind.length; i++) {
+      const r = behind[i];
+      if (!r.owner || !r.repo) continue;
+      setBusy({ i: i + 1, total: behind.length, name: r.name });
+      const path = `/api/github/pipeline/${encodeURIComponent(r.owner)}/${encodeURIComponent(r.repo)}`;
+      try {
+        const plan = await send("GET", path, undefined, csrf);
+        if (plan.blocked) {
+          errs.push(`${r.name}: ${plan.blocked}`);
+          continue;
+        }
+        const images = (plan.images ?? []).map((im) => ({ job: im.job, image: im.image, test_command: im.test_command }));
+        const out = await send("POST", path, { images }, csrf);
+        done.push({ name: r.name, url: out.url });
+        setOpened([...done]);
+      } catch (e) {
+        if (e.detail?.needs_permission) {
+          errs.push(`${r.name}: Argus's GitHub App needs write access (open one repo's Pipeline section for steps).`);
+          break;
+        }
+        errs.push(`${r.name}: ${e.message}`);
+      }
+    }
+    setBusy(null);
+    setErrors(errs);
+  };
   return (
     <div className="banner banner-warn pipe-behind" role="status">
-      <p>
-        <strong>{behind.length === 1 ? "1 repo runs" : `${behind.length} repos run`} an older version of Argus&apos;s pipeline.</strong>{" "}
-        Version {latest} keeps tokens away from the code each build runs, and waits a week before taking a new release.
-        Open each one and press <strong>Update the pipeline</strong>:{" "}
-        {behind.map((r, i) => (
-          <span key={r.name}>{i ? ", " : ""}<a href={`#/updates/${encodeURIComponent(r.name)}`}>{r.name}</a></span>
-        ))}.
-      </p>
+      {behind.length > 0 && (
+        <p>
+          <strong>{behind.length === 1 ? "1 repo runs" : `${behind.length} repos run`} an older version of Argus&apos;s pipeline.</strong>{" "}
+          Version {latest} keeps tokens away from the code each build runs, and waits a week before taking a new release.
+          Open each one and press <strong>Update the pipeline</strong>:{" "}
+          {behind.map((r, i) => (
+            <span key={r.name}>{i ? ", " : ""}<a href={`#/updates/${encodeURIComponent(r.name)}`}>{r.name}</a></span>
+          ))}.
+        </p>
+      )}
+      {csrf && behind.length > 0 && (
+        <div className="actions" style={{ marginTop: 8 }}>
+          <button className="btn btn-small btn-primary" disabled={Boolean(busy)} onClick={updateAll}>
+            {busy ? `Opening ${busy.i} of ${busy.total}: ${busy.name}…`
+              : behind.length === 1 ? `Update ${behind[0].name}` : `Update all (${behind.length})`}
+          </button>
+          <span className="muted small">Opens a pull request in each repo; you merge them on GitHub.</span>
+        </div>
+      )}
+      {opened.length > 0 && (
+        <p className="small form-ok">
+          Pull request{opened.length === 1 ? "" : "s"} opened:{" "}
+          {opened.map((o, i) => (
+            <span key={o.name}>{i ? ", " : ""}<Link href={o.url}>{o.name}</Link></span>
+          ))}.
+        </p>
+      )}
+      {errors.length > 0 && <p className="small form-error" role="alert">{errors.join(" · ")}</p>}
     </div>
   );
 }
@@ -103,9 +157,20 @@ function PipelineBehind({ repos }) {
 function Details({ repo, now, csrf }) {
   const byGate = repo.merged.filter((m) => isAuto(m.by)).length;
   const wireHref = csrf && !repo.check ? `#/?add=${encodeURIComponent(repo.name)}` : null;
+  const built = (repo.track ?? []).some((s) => s.key === "built" && s.status === "done");
+  const deployed = (repo.track ?? []).some((s) => s.key === "deployed");
+  const imageHint = repo.owner && repo.repo && repo.main?.sha
+    ? `ghcr.io/${repo.owner.toLowerCase()}/${repo.repo.toLowerCase()}:sha-${repo.main.sha}` : null;
   return (
     <div className="app-more">
       <Track steps={repo.track} now={now} wireHref={wireHref} />
+      {built && !deployed && (
+        <p className="small muted">
+          Not deployed by Argus yet. Run it on a host with Compose
+          {imageHint && <> using <code>{imageHint}</code></>} and adopt it under{" "}
+          <a href="#/deploy">Deploy from git</a> (or on that host&apos;s Deploys tab).
+        </p>
+      )}
       {repo.updates.length > 0 && (
         <>
           <h4 className="eyebrow">open update PRs</h4>
@@ -253,7 +318,7 @@ export default function Updates({ updates, now, focus, csrf }) {
         </p>
       )}
 
-      <PipelineBehind repos={updates.repos} />
+      <PipelineBehind repos={updates.repos} csrf={csrf} />
 
       <Board rows={rows} />
 
