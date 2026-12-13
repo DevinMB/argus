@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { acrossSites, attention, backupLabel, failedUnits, filterHostTree, guestsNet, installHelp, guestHostName, hostSub, hostTree, patchLabel, patchNowBlocker, bytes, diskTone, hostSentence, sortContainers, errorText, pagingSentence, watcherSentence, jobLine, took, ago, agoText, filterChecks, groupChecks, headline, isPublic, joinList, ringOrder, safeHref, siteName, siteNote, summarize, jobResult, lifecycle, lifecycleHeadline, nextRun, recentMerges, scheduleDay, tidyTitle, httpText, endpoint, duplicates, placeOf, machineOf, advisoryUrl, cvss, hostStatus, hostTone, updatesWaiting, pickedByDefault , companionsSummary, lastSeenOnly, guestTone, gazeAt, wanderGaze, GAZE_REACH } from "./lib.js";
+import { acrossSites, attention, backupLabel, failedUnits, filterHostTree, guestsNet, hostNeedsAction, hostsSummary, installHelp, guestHostName, hostSub, hostTree, overviewHeadline, overviewIssues, patchLabel, patchNowBlocker, bytes, diskTone, hostSentence, sortContainers, errorText, pagingSentence, watcherSentence, jobLine, took, ago, agoText, filterChecks, groupChecks, headline, isPublic, joinList, ringOrder, safeHref, siteName, siteNote, summarize, jobResult, lifecycle, lifecycleHeadline, nextRun, recentMerges, scheduleDay, tidyTitle, httpText, endpoint, duplicates, placeOf, machineOf, advisoryUrl, cvss, hostStatus, hostTone, updatesSummary, updatesWaiting, pickedByDefault , companionsSummary, lastSeenOnly, guestTone, gazeAt, wanderGaze, GAZE_REACH } from "./lib.js";
 
 const c = (name, status, extra = {}) => ({
   name, status, site: "B", group: "apps", target: `http://${name}/`, ...extra,
@@ -540,6 +540,38 @@ describe("filterHostTree", () => {
     expect(filterHostTree(tree, { filter: "attention" })[0].guests.map((g) => g.host.name)).toEqual(["vault", "media"]);
     expect(filterHostTree(tree, { filter: "updates" })[0].guests.map((g) => g.host.name)).toEqual(["vault"]);
     expect(filterHostTree(tree, { filter: "deploys" }).map((r) => r.host.name)).toEqual(["pve", "edge"]);
+  });
+});
+
+describe("overview whole-homelab attention and summaries", () => {
+  const upSum = { total: 5, up: 5, failing: 0, down: 0, unknown: 0, paused: 0 };
+  const companions = [
+    { name: "pve1", status: "ok", patching: { urgent: { pending: ["openssl"] }, runs: [] }, stacks: [] },
+    { name: "frame-lab", status: "ok", patching: { runs: [] }, stacks: [{ name: "framehub", path: "sites/frame-lab/framehub", status: "failed", detail: "read-only" }] },
+    { name: "clean", status: "ok", patching: { runs: [] }, stacks: [{ name: "app", path: "sites/clean/app", status: "deployed" }] },
+  ];
+
+  it("flags urgent CVEs and failed deploys on the Overview attention list and Hosts badge", () => {
+    expect(companions.filter(hostNeedsAction).map((h) => h.name)).toEqual(["pve1", "frame-lab"]);
+    const issues = overviewIssues({ checks: [c("web", "up")], companions });
+    expect(issues.map((i) => [i.kind, i.title])).toEqual([["security", "pve1"], ["deploy", "framehub on frame-lab"]]);
+    expect(issues[0].href).toBe("#/hosts?host=pve1&tab=patching");
+    expect(issues[1].href).toBe("#/hosts?host=frame-lab&tab=deploys");
+  });
+
+  it("gives an honest headline when checks are up but CVEs or deploys need attention", () => {
+    const cveOnly = overviewIssues({ checks: [c("web", "up")], companions: [companions[0]] });
+    expect(overviewHeadline(upSum, upSum, cveOnly)).toBe("Checks are up, 1 host has an urgent security fix.");
+    const both = overviewIssues({ checks: [c("web", "up")], companions });
+    expect(overviewHeadline(upSum, upSum, both)).toBe("Checks are up, 2 other items need a look.");
+    expect(overviewHeadline(upSum, upSum, [])).toBe("All quiet.");
+  });
+
+  it("summarizes hosts and updates for the Overview pillar meters", () => {
+    const hs = hostsSummary(companions);
+    expect(hs).toEqual({ total: 3, ok: 1, tone: "down", sub: "1 urgent security", href: "#/hosts?view=patching" });
+    const us = updatesSummary({ repos: [{ name: "app", main: { sha: "abc1234", status: "success" }, updates: [], track: [{ key: "deploy", status: "done" }] }] });
+    expect(us).toEqual({ total: 1, ok: 1, tone: "up", sub: "all up to date", href: "#/updates" });
   });
 });
 

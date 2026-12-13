@@ -512,6 +512,165 @@ export function attention(host) {
   return out;
 }
 
+// Whether a host has an active issue worth flagging on the Hosts nav badge
+// (not just quiet: also urgent CVEs, failed deploys/patches, full disks, etc.).
+export function hostNeedsAction(host) {
+  if (!host) return false;
+  if (hostTone(host) === "down") return true;
+  return (host.stacks ?? []).some((s) => ["failed", "refused", "rolled_back", "link"].includes(s.status));
+}
+
+const ISSUE_RANK = { check: 0, security: 1, deploy: 2, host: 3, container: 4, disk: 5, patching: 6, update: 7 };
+
+// Every active problem across Argus (checks, hosts/patching/CVEs, deploys, and
+// app updates) for the Overview attention strip, worst severity first.
+export function overviewIssues({ checks = [], companions = [], updates = null } = {}) {
+  const out = [];
+  for (const c of checks) {
+    if (c.status === "down" || c.status === "failing") {
+      out.push({
+        key: `check:${c.name}`, kind: "check", tone: c.status, title: c.name,
+        status: c.status, detail: c.last_error || "", at: c.last_change, check: c.name,
+      });
+    }
+  }
+  let hasDeployFailure = false;
+  for (const h of companions) {
+    const base = `#/hosts?host=${encodeURIComponent(h.name)}`;
+    const r = h.report ?? {};
+    if (h.refused) {
+      out.push({ key: `refused:${h.name}`, kind: "host", tone: "down", title: h.name,
+        status: "report refused", detail: h.refused.why || "", href: base });
+    } else if (h.status === "quiet") {
+      out.push({ key: `quiet:${h.name}`, kind: "host", tone: "down", title: h.name,
+        status: "gone quiet", detail: h.age ? `last heard ${agoText(h.age)}` : "", href: base });
+    }
+    const hot = h.patching?.urgent?.pending ?? [];
+    if (hot.length) {
+      out.push({
+        key: `urgent:${h.name}`, kind: "security", tone: "down", title: h.name,
+        status: "urgent CVE",
+        detail: `${hot.length} urgent security fix${hot.length === 1 ? "" : "es"} waiting (${hot.slice(0, 3).join(", ")}${hot.length > 3 ? ", …" : ""})`,
+        href: `${base}&tab=patching`,
+      });
+    }
+    const lastPatch = h.patching?.runs?.[0];
+    if (lastPatch?.result === "failed") {
+      out.push({ key: `patch:${h.name}`, kind: "patching", tone: "down", title: h.name,
+        status: "patch failed", detail: lastPatch.summary || "", at: lastPatch.finished || lastPatch.requested,
+        href: `${base}&tab=patching` });
+    }
+    for (const s of h.stacks ?? []) {
+      if (["failed", "refused", "rolled_back"].includes(s.status)) {
+        hasDeployFailure = true;
+        out.push({ key: `deploy:${h.name}:${s.path}`, kind: "deploy", tone: "down",
+          title: `${s.name} on ${h.name}`, status: `deploy ${s.status.replace("_", " ")}`,
+          detail: s.detail || "", at: s.at, href: `${base}&tab=deploys` });
+      } else if (s.status === "link") {
+        out.push({ key: `link:${h.name}:${s.path}`, kind: "deploy", tone: "failing",
+          title: `${s.name} on ${h.name}`, status: "needs linking",
+          detail: "running from its own folder; link it to deploy from git", href: `${base}&tab=deploys` });
+      }
+    }
+    const ignored = h.ignored ?? [];
+    const badCtrs = (r.containers ?? []).filter((c) => !ignored.includes(c.name) && containerTrouble(c));
+    if (badCtrs.length) {
+      out.push({ key: `ctrs:${h.name}`, kind: "container", tone: "down", title: h.name,
+        status: `${badCtrs.length} container${badCtrs.length === 1 ? "" : "s"} down`,
+        detail: badCtrs.map((c) => c.name).slice(0, 3).join(", "), href: `${base}&tab=containers` });
+    }
+    const units = failedUnits(h);
+    if (units.length) {
+      out.push({ key: `units:${h.name}`, kind: "host", tone: "down", title: h.name,
+        status: `${units.length} failed unit${units.length === 1 ? "" : "s"}`,
+        detail: units.slice(0, 3).join(", "), href: base });
+    }
+    for (const d of r.disks ?? []) {
+      const tone = diskTone(d);
+      if (tone !== "up") {
+        out.push({ key: `disk:${h.name}:${d.mount}`, kind: "disk", tone, title: h.name,
+          status: `${d.mount} ${Math.round((d.used / d.total) * 100)}% full`,
+          detail: `${bytes(d.total - d.used)} free`, href: base });
+      }
+    }
+    if (r.reboot_required) {
+      out.push({ key: `reboot:${h.name}`, kind: "patching", tone: "failing", title: h.name,
+        status: "needs a reboot", detail: "reboot pending to finish updates", href: `${base}&tab=patching` });
+    }
+  }
+  for (const repo of updates?.repos ?? []) {
+    const st = lifecycle(repo);
+    if (!st.you) continue;
+    // Avoid duplicating a deploy failure already surfaced from the host's stack.
+    if (hasDeployFailure && st.column === "deploy" && st.tone === "down") continue;
+    out.push({
+      key: `update:${repo.name}`, kind: "update", tone: st.tone === "down" ? "down" : "failing",
+      title: repo.name, status: st.label.toLowerCase(), detail: st.sentence || "",
+      href: `#/updates/${encodeURIComponent(repo.name)}`,
+    });
+  }
+  const sev = (t) => (t === "down" ? 0 : 1);
+  return out.sort((a, b) => sev(a.tone) - sev(b.tone) || (ISSUE_RANK[a.kind] ?? 9) - (ISSUE_RANK[b.kind] ?? 9) || a.title.localeCompare(b.title));
+}
+
+// Whole-homelab Overview headline: checks lead when checks have trouble, but
+// urgent CVEs, failed deploys or waiting updates are never hidden behind "All quiet."
+export function overviewHeadline(checkSum, alertSum, issues = []) {
+  if (!checkSum.total || checkSum.down || checkSum.failing || checkSum.unknown) {
+    return headline(checkSum, alertSum);
+  }
+  const other = issues.filter((i) => i.kind !== "check");
+  if (!other.length) return "All quiet.";
+  const sec = other.filter((i) => i.kind === "security").length;
+  const dep = other.filter((i) => i.kind === "deploy").length;
+  const upd = other.filter((i) => i.kind === "update").length;
+  if (sec && sec === other.length) {
+    return `Checks are up, ${sec === 1 ? "1 host has an urgent security fix" : `${sec} hosts have urgent security fixes`}.`;
+  }
+  if (dep && dep === other.length) {
+    return `Checks are up, ${dep === 1 ? "1 deploy needs a look" : `${dep} deploys need a look`}.`;
+  }
+  if (upd && upd === other.length) {
+    return `Checks are up, ${upd === 1 ? "1 app update waits for you" : `${upd} app updates wait for you`}.`;
+  }
+  return `Checks are up, ${other.length === 1 ? "1 other item needs a look" : `${other.length} other items need a look`}.`;
+}
+
+// Summary for the Hosts pillar meter on Overview.
+export function hostsSummary(companions = []) {
+  const total = companions.length;
+  const down = companions.filter((h) => hostNeedsAction(h)).length;
+  const urgent = companions.filter((h) => (h.patching?.urgent?.pending?.length ?? 0) > 0).length;
+  const secUpdates = companions.filter((h) => (h.report?.updates?.security ?? 0) > 0).length;
+  const pending = companions.filter((h) => (h.report?.updates?.pending ?? 0) > 0).length;
+  const ok = total - down;
+  const tone = down ? "down" : secUpdates ? "failing" : "up";
+  const sub = urgent ? `${urgent} urgent security`
+    : down ? `${down} need${down === 1 ? "s" : ""} a look`
+    : secUpdates ? `${secUpdates} with security updates`
+    : pending ? `${pending} with updates`
+    : "all ok";
+  const href = urgent || secUpdates ? "#/hosts?view=patching" : "#/hosts";
+  return { total, ok, tone, sub, href };
+}
+
+// Summary for the Updates pillar meter on Overview.
+export function updatesSummary(updates) {
+  const tracked = (updates?.repos ?? []).map((r) => lifecycle(r)).filter((s) => s.label !== "Not tracked");
+  const total = tracked.length;
+  const needYou = tracked.filter((s) => s.you).length;
+  const moving = tracked.filter((s) => !s.you && s.tone === "accent").length;
+  const ok = total - needYou;
+  const tone = tracked.some((s) => s.you && s.tone === "down") ? "down"
+    : needYou ? "failing"
+    : moving ? "accent"
+    : "up";
+  const sub = needYou ? `${needYou} need you`
+    : moving ? `${moving} on the way`
+    : "all up to date";
+  return { total, ok, tone, sub, href: "#/updates" };
+}
+
 // The colour of a host's dot: the worst thing on it, so a host with a red tag
 // never shows a green dot. Plain pending updates do not colour it.
 export function hostTone(host) {
