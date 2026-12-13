@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { send } from "../api.js";
+import { safeHashHref } from "../lib.js";
 
 // The first-run checklist: one next step at a time, each with why it matters.
 export default function GetStarted({ start, session, onWatch, onAddCheck, reload }) {
@@ -32,7 +33,7 @@ export default function GetStarted({ start, session, onWatch, onAddCheck, reload
         <span className="start-next-line">Next: <strong>{next.title}</strong>.{" "}
           {next.key === "checks"
             ? <button className="link-button" onClick={onAddCheck}>{next.action}</button>
-            : <a href={next.href}>{next.action}</a>}</span>
+            : safeHashHref(next.href) && <a href={safeHashHref(next.href)}>{next.action}</a>}</span>
         <span className="start-links small">
           <button className="link-button" aria-expanded="false" onClick={() => setAll(true)}>Show all steps</button>
           {session?.signed_in && <button className="link-button" onClick={hide}>Hide for now</button>}
@@ -77,7 +78,7 @@ export default function GetStarted({ start, session, onWatch, onAddCheck, reload
                   <div className="actions">
                     {s.key === "checks"
                       ? <button className="btn btn-primary" onClick={onAddCheck}>{start.suggestions.length ? "Add something else" : s.action}</button>
-                      : <a className="btn btn-primary" href={s.href}>{s.action}</a>}
+                      : safeHashHref(s.href) && <a className="btn btn-primary" href={safeHashHref(s.href)}>{s.action}</a>}
                   </div>
                 </>
               )}
@@ -113,7 +114,7 @@ export function SetupBar({ start, session, view }) {
       {next ? (
         <span>
           Setup, {start.done} of {start.steps.length}. {here ? "This page: " : "Next: "}<strong>{next.title}</strong>.{" "}
-          {!here && next.href && next.key !== "checks" && <a href={next.href}>{next.action}</a>}
+          {!here && safeHashHref(next.href) && next.key !== "checks" && <a href={safeHashHref(next.href)}>{next.action}</a>}
           {(here || next.key === "checks") && <a href="#">Back to the checklist</a>}
         </span>
       ) : <span>Setup is complete. <a href="#">Home</a></span>}

@@ -36,7 +36,7 @@ function SuggestedRow({ g, value, onChange, onDismiss, busy }) {
 // start.dismiss_key on the server); bringing it back removes it.
 async function mark(gs, ignored, csrf) {
   for (const g of gs) {
-    await send("PUT", `/api/companions/${g.host_id}/ignored`, { container: g.key, ignored }, csrf);
+    await send("PUT", `/api/companions/${encodeURIComponent(g.host_id)}/ignored`, { container: g.key, ignored }, csrf);
   }
 }
 

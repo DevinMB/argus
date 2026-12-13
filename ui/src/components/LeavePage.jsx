@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { send } from "../api.js";
-import { agoText } from "../lib.js";
+import { agoText, safeHref } from "../lib.js";
 
 // Leave Argus (design decision 18): a backup to come back with, every
 // companion uninstalled with its stacks handed back, then what lives outside
@@ -92,7 +92,7 @@ export default function LeavePage({ session }) {
           <ul className="rows">{v.outside.map((o) => (
             <li key={o.key}><span className="row-main">{o.title}<span className="row-sub muted">{o.how}</span></span>
               <span className="row-note" />
-              <span className="row-act">{o.url && <a className="btn btn-small" href={o.url} target="_blank" rel="noreferrer">Open</a>}</span></li>
+              <span className="row-act">{safeHref(o.url) && <a className="btn btn-small" href={safeHref(o.url)} target="_blank" rel="noopener noreferrer">Open</a>}</span></li>
           ))}</ul>
         ) : <p className="small muted">Nothing: Argus set up nothing outside itself.</p>}
       </div>

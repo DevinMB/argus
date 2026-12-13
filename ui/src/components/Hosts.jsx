@@ -110,6 +110,14 @@ function AddHost({ session, hosts, tlsPin, onClose, initialName = "" }) {
             Logged in as root on a host without sudo, as in many Alpine or Proxmox containers? Leave
             out <code>sudo</code>. Alpine needs curl first: <code>apk add curl</code>.
           </p>
+          {made.command.includes("--pinnedpubkey") && (
+            <p className="muted small">
+              Why <code>-k --pinnedpubkey</code>? <code>-k</code> skips only the system CA check for
+              Argus's self-signed certificate; <code>--pinnedpubkey</code> refuses any server whose
+              public key does not match this Argus. You can inspect <code>/companion/install.sh</code> first
+              before running it.
+            </p>
+          )}
           <div className="actions">
             <Copy text={made.command} />
             <button className="btn" type="button" onClick={onClose}>Done</button>
@@ -405,7 +413,7 @@ function PatchForm({ host, session, refs, backups, onSaved, onCancel, reload }) 
       // The choice shown is the choice saved: "Argus, every week" means on.
       const outside = net === "outside" ? (p.outside_backup ?? "").trim() : "";
       if (net === "outside" && !outside) throw new Error("say where it is backed up");
-      await send("PUT", `/api/patching/${host.name}`, { ...p, day: Number(p.day), enabled: !p.elsewhere,
+      await send("PUT", `/api/patching/${encodeURIComponent(host.name)}`, { ...p, day: Number(p.day), enabled: !p.elsewhere,
         outside_backup: outside, no_backup: net === "none" }, session.csrf);
       onSaved();
     } catch (err) {
@@ -574,7 +582,7 @@ function Patching({ host, session, refs, backups, reload }) {
   const now = async () => {
     setError(null);
     try {
-      await send("POST", `/api/patching/${host.name}/now`, {}, session.csrf);
+      await send("POST", `/api/patching/${encodeURIComponent(host.name)}/now`, {}, session.csrf);
       reload();
     } catch (e) {
       setError(e.message);
@@ -1370,7 +1378,7 @@ function PackageList({ packages, os, pending, urgent = [], scores = {} }) {
                 const sev = cvss(scores?.[id]);
                 return (
                   <span key={id} className="cve">
-                    {url ? <a className="mono" href={url} target="_blank" rel="noreferrer">{id}</a>
+                    {url ? <a className="mono" href={url} target="_blank" rel="noopener noreferrer">{id}</a>
                       : <span className="mono">{id}</span>}
                     {sev && <span className={`cvss cvss-${sev.tone}`} title={`CVSS base score ${sev.score} of 10 (${sev.band})`} aria-label={`CVSS ${sev.score}, ${sev.band}`}>{sev.score}</span>}
                   </span>
@@ -1552,7 +1560,7 @@ function UpdatesWaiting({ hosts, session, reload }) {
     setBusy(true); setErrors([]);
     const failed = [];
     for (const name of chosen) {
-      try { await send("POST", `/api/patching/${name}/now`, {}, session.csrf); }
+      try { await send("POST", `/api/patching/${encodeURIComponent(name)}/now`, {}, session.csrf); }
       catch (e) { failed.push(`${name}: ${e.message}`); }
     }
     setErrors(failed); setPicked([]); setBusy(false);
@@ -1620,7 +1628,7 @@ function PatchPlan({ hosts, backups, session, reload }) {
   const recent = (h) => { const b = backupOf(h); return b?.at && Date.now() / 1000 - b.at < plan.backup_days * 86400; };
   const ready = guests.filter((h) => !h.read_only && !h.patching.plan.enabled && !h.patching.plan.elsewhere && recent(h));
   const noBackup = guests.filter((h) => !h.patching.plan.enabled && !h.patching.plan.elsewhere && !recent(h));
-  const put = (h, body) => send("PUT", `/api/patching/${h.name}`, {
+  const put = (h, body) => send("PUT", `/api/patching/${encodeURIComponent(h.name)}`, {
     enabled: true, elsewhere: false, elsewhere_job: "", restore: h.patching.plan.restore || "", ...body }, session.csrf);
   const turnOn = async () => {
     setBusy(true); setError(null); setMsg(null);

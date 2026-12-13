@@ -236,9 +236,11 @@ function ArgusVersion({ session, onUpdating }) {
       {v.major && (
         <p className="small">
           Argus {v.major} is out. A new major version can need something from you, so it does not
-          arrive by Update Argus: read <a href={`https://github.com/${v.repo}/releases/tag/v${v.major}`}
-          target="_blank" rel="noreferrer">its release notes</a>, then change the image in your compose.yml
-          to <code>:{v.major.split(".")[0]}</code>.
+          arrive by Update Argus: read{" "}
+          {/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(v.repo ?? "") && /^\d+\.\d+\.\d+$/.test(v.major)
+            ? <a href={`https://github.com/${v.repo}/releases/tag/v${v.major}`} target="_blank" rel="noopener noreferrer">its release notes</a>
+            : "its release notes"}
+          , then change the image in your compose.yml to <code>:{v.major.split(".")[0]}</code>.
         </p>
       )}
       {v.pinned && v.behind > 0 && (
