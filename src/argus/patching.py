@@ -29,13 +29,17 @@ allows; otherwise the fix is installed and Argus says a reboot is waiting.
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from collections.abc import Callable
+from urllib.parse import urlsplit
 
 SETTINGS = "patch."  # + host: the host's schedule and safety net
 REQUEST = "patch.request."  # + host: "patch now" pressed
 NOTICES = "patch.notices"  # good news to send once: an urgent fix went in
 URGENT_WHY = "patch.urgent_why"  # run id -> what it fixes, until the run ends
+POST_REBOOT = "patch.post_reboot"  # server reboot watches: wait for guest checks to return
+POST_REBOOT_WAIT = 5 * 60  # seconds after a server reboot before judging guest checks down
 TESTED = 35 * 86400  # a restore test older than this is worth a nudge
 # A run may start up to six hours after the window opens: hosts take turns, one
 # at a time, so the last of fifteen guests still gets its turn before morning.
@@ -273,8 +277,11 @@ class Patching:
                  str(rep.get("log", ""))[-32 * 1024:], self.clock() if done else None,
                  int(rep["run"]), host))
         if done and cur.rowcount:
+            run_id = int(rep["run"])
+            if state == "ok":
+                self._watch_guest_checks(host, run_id, str(rep.get("summary", "")))
             whys = dict(self.settings.get(URGENT_WHY) or {})
-            what = whys.pop(str(int(rep["run"])), None)
+            what = whys.pop(str(run_id), None)
             if what is not None:
                 self.settings.set(URGENT_WHY, whys or None)
                 if state == "ok":  # a failed run is a problem, told as one
@@ -282,6 +289,111 @@ class Patching:
                     notices.append(f"Urgent security fix installed on {host}: {what}. "
                                    f"{str(rep.get('summary', ''))[:300]}".strip())
                     self.settings.set(NOTICES, notices[-20:])
+
+    def _guest_checks_of(self, server: str) -> list[str]:
+        """Checks belonging to guests running on this Proxmox server."""
+        rep = self.rt.companions.report_of(server) or {}
+        px = rep.get("proxmox") or {}
+        guests = px.get("guests") or []
+        if not guests:
+            return []
+        guest_names = {
+            re.sub(r"[^a-z0-9-]", "-", str(g.get("name") or "").lower().split(".")[0]).strip("-")
+            for g in guests if g.get("name")
+        }
+        guest_names.discard("")
+        guest_addrs = {
+            v["address"] for v in self.rt.companions.views()
+            if v["name"] in guest_names and v.get("address")
+        }
+        matched = []
+        for c in self.rt.config.checks:
+            if c.companion and c.companion in guest_names:
+                matched.append(c.name)
+                continue
+            target_host = c.target
+            if c.kind == "http":
+                target_host = urlsplit(c.target).hostname or ""
+            elif c.kind == "tcp" and ":" in c.target:
+                target_host = c.target.rsplit(":", 1)[0].strip("[]")
+            if (target_host in guest_names or target_host in guest_addrs
+                    or c.name.lower() in guest_names):
+                matched.append(c.name)
+        return matched
+
+    def _watch_guest_checks(self, host: str, run_id: int, summary: str) -> None:
+        """After a Proxmox server reboots, watch its guests' checks so a guest
+        service that fails to start is caught in the server's patch result."""
+        if "reboot" not in summary.lower():
+            return
+        names = self._guest_checks_of(host)
+        if not names:
+            return
+        row = self.db.execute("SELECT requested FROM patch_runs WHERE id = ?", (run_id,)).fetchone()
+        requested = row["requested"] if row else self.clock()
+        # Only watch checks that are not paused and were not already down before the patch began.
+        watch = []
+        for n in names:
+            if self.rt.store.pause_of(n):
+                continue
+            st = self.rt.store.get(n)
+            if st.status == "down" and st.last_change is not None and st.last_change < requested:
+                continue
+            watch.append(n)
+        if not watch:
+            return
+        now = self.clock()
+        watches = dict(self.settings.get(POST_REBOOT) or {})
+        watches[str(run_id)] = {
+            "host": host, "finished": now, "deadline": now + POST_REBOOT_WAIT, "checks": watch,
+        }
+        self.settings.set(POST_REBOOT, watches)
+
+    def check_post_reboot(self) -> None:
+        """Resolve any pending server post-reboot guest-check watches."""
+        watches = dict(self.settings.get(POST_REBOOT) or {})
+        if not watches:
+            return
+        now = self.clock()
+        changed = False
+        for key, w in list(watches.items()):
+            active = [n for n in w.get("checks") or [] if not self.rt.store.pause_of(n)]
+            if not active:
+                watches.pop(key, None)
+                changed = True
+                continue
+            finished = float(w.get("finished", 0))
+            still_bad = []
+            all_fresh_up = True
+            for n in active:
+                st = self.rt.store.get(n)
+                if st.status != "up" or st.last_ok is None or st.last_ok < finished:
+                    all_fresh_up = False
+                    still_bad.append(n)
+            if all_fresh_up:
+                watches.pop(key, None)
+                changed = True
+                continue
+            if now >= float(w.get("deadline", 0)):
+                run_id = int(key)
+                row = self.db.execute(
+                    "SELECT summary, result FROM patch_runs WHERE id = ?", (run_id,)
+                ).fetchone()
+                if row and row["result"] == "ok" and still_bad:
+                    base = re.sub(
+                        r",?\s*everything came back\.?$", "", row["summary"] or "", flags=re.I
+                    ).strip()
+                    note = f"guest check(s) did not come back: {', '.join(sorted(still_bad))}"
+                    new_summary = f"{base}; {note}" if base else note
+                    with self.db:
+                        self.db.execute(
+                            "UPDATE patch_runs SET result = 'failed', summary = ? WHERE id = ?",
+                            (new_summary[:500], run_id),
+                        )
+                watches.pop(key, None)
+                changed = True
+        if changed:
+            self.settings.set(POST_REBOOT, watches or None)
 
     def take_notices(self) -> list[str]:
         """Good news to send once (the alerter drains it)."""
@@ -480,6 +592,7 @@ class Patching:
         return bool(p["enabled"] or p["elsewhere"])
 
     def view(self, host: str, report: dict | None, backups: list[dict] | None = None) -> dict:
+        self.check_post_reboot()
         p = self.plan(host)
         safety = self.safety(host, report)
         runs = self.runs(host)
@@ -501,6 +614,7 @@ class Patching:
 
     def problems(self, hosts: list[str]) -> list[tuple[str, str, str]]:
         """(key, title, detail) for the alerter: a failed newest run, a skipped window."""
+        self.check_post_reboot()
         out = []
         for h in hosts:
             last = self.runs(h, 1)
