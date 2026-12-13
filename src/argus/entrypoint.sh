@@ -18,6 +18,14 @@ if [ "$(id -u)" -eq 0 ]; then
   if [ -n "${ARGUS_KEY:-}" ] && [ -e "$ARGUS_KEY" ]; then
     chown 10001:10001 "$ARGUS_KEY"
   fi
+  # Preserve only CAP_NET_RAW as an ambient capability when available so ICMP
+  # ping checks still work on hosts where ping_group_range excludes UID 10001
+  # (such as nested Docker inside unprivileged LXC), while dropping all others.
+  if setpriv --reuid=10001 --regid=10001 --clear-groups \
+      --inh-caps=-all,+net_raw --ambient-caps=-all,+net_raw -- true 2>/dev/null; then
+    exec setpriv --reuid=10001 --regid=10001 --clear-groups \
+      --inh-caps=-all,+net_raw --ambient-caps=-all,+net_raw -- "$@"
+  fi
   exec setpriv --reuid=10001 --regid=10001 --clear-groups -- "$@"
 fi
 

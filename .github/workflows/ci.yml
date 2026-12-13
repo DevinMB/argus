@@ -78,10 +78,14 @@ jobs:
       - name: Starts with no config at all, over plain HTTP when told, and migrates root /data
         run: |
           mkdir -p legacy-data && sudo chown 0:0 legacy-data
-          docker run -d --name bare -p 8081:8080 -e ARGUS_TLS=off -v "$PWD/legacy-data:/data" argus:ci
+          docker run -d --name bare -p 8081:8080 -e ARGUS_TLS=off \
+            --sysctl net.ipv4.ping_group_range="1 0" \
+            -v "$PWD/legacy-data:/data" argus:ci
           for _ in $(seq 30); do curl -sf localhost:8081/healthz && break; sleep 1; done
           curl -sf localhost:8081/api/info | grep -q '"sender":"argus"'
           test "$(docker exec bare awk '/^Uid:/ {print $2}' /proc/1/status)" = 10001
+          test "$(docker exec bare awk '/^CapEff:/ {print $2}' /proc/1/status)" = 0000000000002000
+          docker run --rm --sysctl net.ipv4.ping_group_range="1 0" argus:ci ping -c 1 127.0.0.1
           test "$(sudo stat -c '%u' legacy-data/argus.db)" = 10001
           docker exec bare python -m argus healthcheck
       - name: Hardened non-root read-only container with ping check
