@@ -91,16 +91,19 @@ function PasteToken({ session, view, onView, setError }) {
     }
   };
   return (
-    <details className="panel" open={view.source === "token"}>
-      <summary className="eyebrow">{view.source === "token" ? "The pasted token" : "Or paste a token instead"}</summary>
-      <p className="muted">
-        For accounts that cannot make apps. On GitHub: Settings, Developer settings, Fine-grained
-        tokens. Choose the repos, and give it read-only access to Actions, Contents, Dependabot
-        alerts, Metadata and Pull requests. Argus keeps it encrypted and never shows it again.
-      </p>
-      <SecretField label="GitHub token" saved={view.token_set} placeholder="github_pat_…" busy={busy}
-                   onSave={save} onRemove={() => save("")} />
-    </details>
+    <div className="panel">
+      <h2 className="eyebrow">{view.source === "token" ? "The pasted token" : "Personal token"}</h2>
+      <details className="settings-details" open={view.source === "token"}>
+        <summary className="small muted">{view.source === "token" ? "Manage pasted token" : "Or paste a fine-grained token instead"}</summary>
+        <p className="muted">
+          For accounts that cannot make apps. On GitHub: Settings, Developer settings, Fine-grained
+          tokens. Choose the repos, and give it read-only access to Actions, Contents, Dependabot
+          alerts, Metadata and Pull requests. Argus keeps it encrypted and never shows it again.
+        </p>
+        <SecretField label="GitHub token" saved={view.token_set} placeholder="github_pat_…" busy={busy}
+                     onSave={save} onRemove={() => save("")} />
+      </details>
+    </div>
   );
 }
 
