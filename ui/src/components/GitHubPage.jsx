@@ -9,7 +9,7 @@ export const appName = (owner) => (owner ? `Argus for ${owner}` : "Argus").slice
 
 function Ext({ href, children }) {
   const safe = safeHref(href);
-  return safe ? <a href={safe} target="_blank" rel="noreferrer">{children}</a> : <span>{children}</span>;
+  return safe ? <a href={safe} target="_blank" rel="noopener noreferrer">{children}</a> : <span>{children}</span>;
 }
 
 // "Connect GitHub": Argus makes its own GitHub App through GitHub's manifest flow.
@@ -27,6 +27,9 @@ function Connect({ session, setError }) {
       const m = await send("POST", "/api/github/manifest",
         { url: window.location.origin, name, org }, session.csrf);
       // GitHub takes the manifest as a form post; the browser goes there and back.
+      if (typeof m.action !== "string" || !m.action.startsWith("https://github.com/")) {
+        throw new Error("Unexpected GitHub manifest URL.");
+      }
       const form = document.createElement("form");
       form.method = "post";
       form.action = m.action;

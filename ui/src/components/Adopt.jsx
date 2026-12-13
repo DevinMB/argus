@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { send } from "../api.js";
-import { agoText } from "../lib.js";
+import { agoText, safeHashHref } from "../lib.js";
 
 // "Deploy from git" for a stack that already runs on a host: a preview of what
 // goes where, anything blocking it with its fix, then one button.
@@ -95,7 +95,7 @@ export default function Adopt({ host, project, session, onDone, onCancel }) {
                 <ul className="blockers">
                   {pv.blockers.map((b) => (
                     <li key={b.text} className="st-failing small">
-                      {b.text} {b.href && <a href={b.href}>Go there</a>}
+                      {b.text} {safeHashHref(b.href) && <a href={safeHashHref(b.href)}>Go there</a>}
                     </li>
                   ))}
                 </ul>

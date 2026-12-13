@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { send } from "../api.js";
+import { safeHref } from "../lib.js";
 
 // Deploy from git, as a guided setup: a repo, a way to write to it, the stacks
 // already running moved in (in place, secrets kept in Argus), and Dependabot.
@@ -40,7 +41,7 @@ function RepoStep({ session, gh, d, onSaved, reloadGh }) {
     <>
       <p className="muted">One private repo holds a folder per stack. A new, empty repo is best; Argus fills it in.</p>
       <div className="actions">
-        <a className="btn btn-primary" href={NEW_REPO} target="_blank" rel="noreferrer">Create one on GitHub</a>
+        <a className="btn btn-primary" href={NEW_REPO} target="_blank" rel="noopener noreferrer">Create one on GitHub</a>
         <span className="muted small">named homelab-stacks, private; press Create, then come back.</span>
       </div>
       <div className="field-row">
@@ -53,7 +54,11 @@ function RepoStep({ session, gh, d, onSaved, reloadGh }) {
       </div>
       {chosen.length > 0 && (
         <p className="small muted">Not in the list? Argus's GitHub app only sees the repos you gave it:{" "}
-          {chosen.map((i) => <a key={i.account} href={i.url} target="_blank" rel="noreferrer">add it for {i.account}</a>)}, then Look again.</p>
+          {chosen.map((i) => {
+            const href = safeHref(i.url);
+            return href ? <a key={i.account} href={href} target="_blank" rel="noopener noreferrer">add it for {i.account}</a>
+              : <span key={i.account}>{i.account}</span>;
+          })}, then Look again.</p>
       )}
       {error && <p className="form-error" role="alert">{error}</p>}
     </>
@@ -73,7 +78,7 @@ function TokenStep({ session, d, onSaved }) {
     <form onSubmit={save} className="dform">
       <p className="muted">Argus commits your compose files to <strong>{d.repo}</strong>, and nothing else. GitHub needs a token for that one repo:</p>
       <ol className="dlist">
-        <li><a href={NEW_TOKEN} target="_blank" rel="noreferrer">Open GitHub's new token page</a>. Name it <code>argus deploys</code>; pick an expiry you are happy with.</li>
+        <li><a href={NEW_TOKEN} target="_blank" rel="noopener noreferrer">Open GitHub's new token page</a>. Name it <code>argus deploys</code>; pick an expiry you are happy with.</li>
         <li>Repository access: <strong>Only select repositories</strong>, then <strong>{d.repo}</strong>.</li>
         <li>Permissions, Repository: <strong>Contents</strong>, <strong>Read and write</strong>. Nothing else.</li>
         <li>Generate it, copy it, paste it here.</li>
@@ -167,13 +172,13 @@ function MoveStep({ session, hosts, d, onSaved, onDone }) {
     // Ask every host for its files at once; each answers on its next report.
     await Promise.all(todo.map(async (p) => {
       set(p.key, { state: "reading" });
-      try { await send("POST", `/api/adopt/${p.host}/${encodeURIComponent(p.project)}/read`, {}, session.csrf); }
+      try { await send("POST", `/api/adopt/${encodeURIComponent(p.host)}/${encodeURIComponent(p.project)}/read`, {}, session.csrf); }
       catch (e) { set(p.key, { state: "failed", text: e.message }); }
     }));
     for (const p of todo) {
       let pv = null;
       for (let i = 0; i < 60; i++) {
-        pv = await send("GET", `/api/adopt/${p.host}/${encodeURIComponent(p.project)}`).catch(() => null);
+        pv = await send("GET", `/api/adopt/${encodeURIComponent(p.host)}/${encodeURIComponent(p.project)}`).catch(() => null);
         if (pv && pv.state !== "collecting" && pv.state !== "none") break;
         await new Promise((r) => setTimeout(r, 3000));
       }
@@ -181,7 +186,7 @@ function MoveStep({ session, hosts, d, onSaved, onDone }) {
       if (pv.blockers.length) { set(p.key, { state: "blocked", text: pv.blockers.map((b) => b.text).join(" ") }); continue; }
       set(p.key, { state: "committing", secrets: pv.secrets.length });
       try {
-        await send("POST", `/api/adopt/${p.host}/${encodeURIComponent(p.project)}`, {}, session.csrf);
+        await send("POST", `/api/adopt/${encodeURIComponent(p.host)}/${encodeURIComponent(p.project)}`, {}, session.csrf);
         set(p.key, { state: "done" });
       } catch (e) { set(p.key, { state: "failed", text: e.message }); }
     }

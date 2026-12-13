@@ -148,6 +148,14 @@ export const isAuto = (by) => by === GATE || by === "dependabot[bot]";
 export function safeHref(url) {
   return typeof url === "string" && /^https:\/\//.test(url) ? url : undefined;
 }
+// Owner-configured footer links may point to http or https services on the LAN.
+export function safeHttpHref(url) {
+  return typeof url === "string" && /^https?:\/\//.test(url) ? url : undefined;
+}
+// Internal hash navigation returned by API responses.
+export function safeHashHref(url) {
+  return typeof url === "string" && (url === "#" || url.startsWith("#/")) ? url : undefined;
+}
 
 // Jobs (decision 0017): runs that systemd starts and that report back here.
 export const JOB_TONE = { ok: "up", failed: "down", late: "down", never: "failing" };
@@ -889,8 +897,12 @@ export function duplicates(checks) {
     const e = endpoint(c);
     if (e) (by[e] ??= []).push(c);
   }
+  const hasPath = (c) => {
+    if (c.kind !== "http") return false;
+    try { return new URL(c.target).pathname.length > 1; } catch { return false; }
+  };
   const score = (c) => (c.severity === "critical" ? 4 : 0) + (c.kind === "http" ? 2 : 0)
-    + (c.kind === "http" && new URL(c.target).pathname.length > 1 ? 1 : 0);
+    + (hasPath(c) ? 1 : 0);
   return Object.values(by).filter((l) => l.length > 1)
     .map((l) => [...l].sort((a, b) => score(b) - score(a) || a.name.localeCompare(b.name)));
 }
@@ -908,11 +920,12 @@ export function machineOf(hosts = []) {
 
 // A security advisory or CVE on its distro's own page.
 export function advisoryUrl(id, os = "") {
+  if (typeof id !== "string") return null;
   const ubuntu = /ubuntu/i.test(os);
-  if (/^RLSA-/.test(id)) return `https://errata.rockylinux.org/${id}`;
-  if (/^USN-/.test(id)) return `https://ubuntu.com/security/notices/${id}`;
-  if (/^(DSA|DLA)-/.test(id)) return `https://security-tracker.debian.org/tracker/${id}`;
-  if (/^CVE-/.test(id)) {
+  if (/^RLSA-\d{4}:\d+$/.test(id)) return `https://errata.rockylinux.org/${id}`;
+  if (/^USN-\d+-\d+$/.test(id)) return `https://ubuntu.com/security/notices/${id}`;
+  if (/^(?:DSA|DLA)-\d+(?:-\d+)?$/.test(id)) return `https://security-tracker.debian.org/tracker/${id}`;
+  if (/^CVE-\d{4}-\d{4,7}$/.test(id)) {
     if (ubuntu) return `https://ubuntu.com/security/${id}`;
     if (/debian/i.test(os)) return `https://security-tracker.debian.org/tracker/${id}`;
     return `https://www.cve.org/CVERecord?id=${id}`;

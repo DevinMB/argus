@@ -22,7 +22,7 @@ import Ring from "./components/Ring.jsx";
 import Updates from "./components/Updates.jsx";
 import { NoteButton } from "./components/Diary.jsx";
 import { setDiary, watchErrors, watchPages } from "./diary.js";
-import { acrossSites, ago, agoText, duplicates, filterChecks, groupChecks, hostNeedsAction, hostsSummary, lifecycle, overviewHeadline, overviewIssues, siteName, siteNote, summarize, updatesSummary } from "./lib.js";
+import { acrossSites, ago, agoText, duplicates, filterChecks, groupChecks, hostNeedsAction, hostsSummary, lifecycle, overviewHeadline, overviewIssues, safeHttpHref, siteName, siteNote, summarize, updatesSummary } from "./lib.js";
 
 const GROUP_BY = [["host", "By host"], ["group", "Your groups"]];
 const STATUS_FILTERS = [["all", "All"], ["problems", "Problems"], ["up", "Up"], ["paused", "Paused"]];
@@ -480,7 +480,10 @@ export default function App() {
         {Object.entries(linkGroups(data?.info.links)).map(([group, links]) => (
           <div key={group}>
             <div className="eyebrow">{group}</div>
-            {links.map((l) => <a key={l.url} href={l.url}>{l.label}</a>)}
+            {links.map((l) => {
+              const href = safeHttpHref(l.url);
+              return href ? <a key={l.url} href={href}>{l.label}</a> : <span key={l.label}>{l.label}</span>;
+            })}
           </div>
         ))}
         {data && <div className="foot-note">Argus {data.info.version}</div>}

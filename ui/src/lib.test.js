@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { acrossSites, attention, backupLabel, failedUnits, filterHostTree, guestsNet, hostNeedsAction, hostsSummary, installHelp, guestHostName, hostSub, hostTree, overviewHeadline, overviewIssues, patchLabel, patchNowBlocker, bytes, diskTone, hostSentence, sortContainers, errorText, pagingSentence, watcherSentence, jobLine, took, ago, agoText, filterChecks, groupChecks, headline, isPublic, joinList, ringOrder, safeHref, siteName, siteNote, summarize, jobResult, lifecycle, lifecycleHeadline, nextRun, recentMerges, scheduleDay, tidyTitle, httpText, endpoint, duplicates, placeOf, machineOf, advisoryUrl, cvss, hostStatus, hostTone, updatesSummary, updatesWaiting, pickedByDefault , companionsSummary, lastSeenOnly, guestTone, gazeAt, wanderGaze, GAZE_REACH } from "./lib.js";
+import { acrossSites, attention, backupLabel, failedUnits, filterHostTree, guestsNet, hostNeedsAction, hostsSummary, installHelp, guestHostName, hostSub, hostTree, overviewHeadline, overviewIssues, patchLabel, patchNowBlocker, bytes, diskTone, hostSentence, sortContainers, errorText, pagingSentence, watcherSentence, jobLine, took, ago, agoText, filterChecks, groupChecks, headline, isPublic, joinList, ringOrder, safeHashHref, safeHref, safeHttpHref, siteName, siteNote, summarize, jobResult, lifecycle, lifecycleHeadline, nextRun, recentMerges, scheduleDay, tidyTitle, httpText, endpoint, duplicates, placeOf, machineOf, advisoryUrl, cvss, hostStatus, hostTone, updatesSummary, updatesWaiting, pickedByDefault , companionsSummary, lastSeenOnly, guestTone, gazeAt, wanderGaze, GAZE_REACH } from "./lib.js";
 
 const c = (name, status, extra = {}) => ({
   name, status, site: "B", group: "apps", target: `http://${name}/`, ...extra,
@@ -179,10 +179,18 @@ describe("life cycle", () => {
                 { name: "b", merged: [{ number: 2, merged_at: 9 }, { number: 3, merged_at: 1 }] }];
     expect(recentMerges(rs, 2).map((m) => `${m.repo}#${m.number}`)).toEqual(["b#2", "a#1"]);
   });
-  it("draws only https links", () => {
+  it("draws only safe links", () => {
     expect(safeHref("https://github.com/x")).toBe("https://github.com/x");
+    expect(safeHref("http://example.com")).toBeUndefined();
     expect(safeHref("javascript:alert(1)")).toBeUndefined();
     expect(safeHref(null)).toBeUndefined();
+    expect(safeHttpHref("https://example.com")).toBe("https://example.com");
+    expect(safeHttpHref("http://192.0.2.5:3000/")).toBe("http://192.0.2.5:3000/");
+    expect(safeHttpHref("javascript:alert(1)")).toBeUndefined();
+    expect(safeHashHref("#/hosts")).toBe("#/hosts");
+    expect(safeHashHref("#")).toBe("#");
+    expect(safeHashHref("javascript:alert(1)")).toBeUndefined();
+    expect(safeHashHref("https://evil.example/")).toBeUndefined();
   });
 });
 
@@ -433,6 +441,7 @@ describe("checks of one port, and where a check runs", () => {
     expect(sets.map((s) => s.map((x) => x.name))).toEqual([["couchdb-250", "couchdb"], ["grafana-b", "grafana"]]);
     const alerting = duplicates([c("t", "tcp", "10.0.0.5:80", { severity: "critical" }), c("h", "http", "http://10.0.0.5/x")]);
     expect(alerting[0][0].name).toBe("t");
+    expect(() => duplicates([c("bad1", "http", "not a url"), c("bad2", "http", "http://10.0.0.5/")])).not.toThrow();
   });
   it("places a check on its host, a website, or another device", () => {
     const hosts = [{ name: "slayerz-lab", address: "192.168.1.250" }];
@@ -461,6 +470,9 @@ describe("advisoryUrl", () => {
     expect(advisoryUrl("CVE-2026-1001", "Debian GNU/Linux 13")).toBe("https://security-tracker.debian.org/tracker/CVE-2026-1001");
     expect(advisoryUrl("CVE-2026-1001", "Ubuntu 24.04.5 LTS")).toBe("https://ubuntu.com/security/CVE-2026-1001");
     expect(advisoryUrl("USN-7000-1", "Ubuntu 24.04.5 LTS")).toBe("https://ubuntu.com/security/notices/USN-7000-1");
+    expect(advisoryUrl("DLA-4012-1", "Debian GNU/Linux 12")).toBe("https://security-tracker.debian.org/tracker/DLA-4012-1");
+    expect(advisoryUrl("CVE-2026-1001/../x", "Debian GNU/Linux 13")).toBe(null);
+    expect(advisoryUrl("RLSA-2026:1234?x=1", "Rocky Linux 9.8")).toBe(null);
     expect(advisoryUrl("whatever", "x")).toBe(null);
   });
 });

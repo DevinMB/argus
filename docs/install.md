@@ -20,17 +20,17 @@ Use the `compose.yml` from the [README](../README.md#quick-start) (also in [exam
 
 ```bash
 docker compose up -d
-docker compose logs argus | grep "Setup code"
+docker compose logs argus | grep -E "Setup code|fingerprint"
 ```
 
-Open `https://<the machine>:8443`, enter that setup code and choose a password of at least 10 characters. The code proves that the person choosing the password can read Argus's log, so nobody else on your network can claim a fresh install.
+Open `https://<the machine>:8443`, enter that setup code and choose a password of at least 10 characters. The code proves that the person choosing the password can read Argus's log, so nobody else on your network can claim a fresh install. Keep Argus on your private network or VPN; do not expose it directly to the public internet.
 
 ### HTTPS
 
-Argus serves HTTPS from the first start, with a certificate it makes itself, so your browser warns once. The log shows the certificate's fingerprint if you want to compare. Companions do not need a trusted certificate: the command that adds a host pins Argus's key.
+Argus serves HTTPS from the first start, with a certificate it makes itself, so your browser warns once. Compare the certificate's SHA-256 fingerprint against the `fingerprint` line in the log above. Companions do not need a trusted CA certificate: the install command passes `curl -k --pinnedpubkey sha256//...`, which skips CA verification only because it pins Argus's exact public key. You can also download and inspect `/companion/install.sh` before running it.
 
 - **Your own certificate:** mount it and set `ARGUS_TLS_CERT=/certs/fullchain.pem` and `ARGUS_TLS_KEY=/certs/privkey.pem`.
-- **Behind a reverse proxy that does HTTPS:** set `ARGUS_TLS=off` and forward to port 8080.
+- **Behind a reverse proxy that does HTTPS:** bind port 8080 to localhost (`127.0.0.1:8080:8080`), set `ARGUS_TLS=off` and `ARGUS_SECURE_COOKIE=on`, and forward from the proxy to `http://127.0.0.1:8080`.
 
 ### Settings from the environment
 
@@ -38,9 +38,12 @@ Argus serves HTTPS from the first start, with a certificate it makes itself, so 
 | --- | --- | --- |
 | `ARGUS_TLS` | `on` | `off` serves plain HTTP, behind a proxy |
 | `ARGUS_TLS_CERT`, `ARGUS_TLS_KEY` | | your certificate instead of Argus's own |
+| `ARGUS_SECURE_COOKIE` | matches `ARGUS_TLS` | set `on` behind an HTTPS reverse proxy when `ARGUS_TLS=off` |
 | `ARGUS_DB` | `/data/argus.db` | the database; everything Argus keeps is in its folder |
+| `ARGUS_KEY` | `/data/.argus.key` | optional separate path for the secret-encryption key |
 | `ARGUS_CONFIG` | `/config/argus.yml` | a mounted `argus.yml`, if you prefer a file ([config.md](config.md)) |
 | `ARGUS_DEPLOY_DIR` | | deploy from a folder instead of a GitHub repo |
+| `ARGUS_GITHUB_TOKEN_FILE` | | optional file holding a read-only GitHub token instead of a GitHub App |
 | `ARGUS_PORT` | `8080` | the port inside the container |
 
 Everything else is set in the UI. Next: follow the checklist on the home page, or read the [guide](guide.md).
@@ -66,7 +69,7 @@ Companions update themselves within a few minutes of a new Argus, checking each 
 Then, beside Argus's `compose.yml`:
 
 ```bash
-sudo docker compose down -v
+docker compose down -v
 ```
 
 `-v` removes Argus's data volume, which holds its settings and secrets.
