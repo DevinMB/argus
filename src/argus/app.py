@@ -1904,6 +1904,7 @@ def create_app(runtime: Runtime | None = None, start_scheduler: bool = True,
         beats = {h["name"]: h for h in r.heartbeat_views()}
         stacks = r.config.github.stacks_repo if r.config.github else "the deploy repo"
         d, s = request.app.state.deploys, request.app.state.settings
+        hidden = set(s.get(ghauth.HIDDEN, []))
         # (host, stack path) -> how that host's companion deployed it
         views = d.views(r.companions.views())
         each = [(v["companion"], st) for v in views for st in v["stacks"]]
@@ -1911,6 +1912,8 @@ def create_app(runtime: Runtime | None = None, start_scheduler: bool = True,
         why = {(h, st["path"]): st.get("detail") or "" for h, st in each}
         out = []
         for t in gh.targets:
+            if not t.configured and f"{t.owner}/{t.repo.name}" in hidden:
+                continue
             state = gh.repos.get(t.name)
             if state is None:
                 continue

@@ -888,6 +888,13 @@ export function placeOf(c, hosts = []) {
   return isIP(host) ? "Other devices" : "Websites";
 }
 
+// Checks tied to one host: running via its companion, targeting its address or
+// name, or named after the host itself.
+export function hostChecks(host, checks = []) {
+  if (!host) return [];
+  return checks.filter((c) => placeOf(c, [host]) === host.name || c.name === host.name);
+}
+
 // Checks that knock on the same port, each set with the one to keep first:
 // the one that alerts you, then HTTP (it proves the app answers) over TCP,
 // then the one with a path.

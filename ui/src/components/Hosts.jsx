@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { send } from "../api.js";
 import Adopt from "./Adopt.jsx";
 import UrgentRule from "./UrgentRule.jsx";
-import { advisoryUrl, agoText, attention, backupLabel, bytes, containerTrouble, cvss, diskTone, filterHostTree, guestHostName, hostSentence, hostStatus, hostTone, lastSeenOnly, guestTone, updatesWaiting, pickedByDefault, attentionTab, hostSub, hostTree, guestsNet, installHelp, patchLabel, patchNowBlocker, sortContainers } from "../lib.js";
+import { advisoryUrl, agoText, attention, backupLabel, bytes, containerTrouble, cvss, diskTone, filterHostTree, guestHostName, hostChecks, hostSentence, hostStatus, hostTone, lastSeenOnly, guestTone, updatesWaiting, pickedByDefault, attentionTab, hostSub, hostTree, guestsNet, installHelp, patchLabel, patchNowBlocker, sortContainers } from "../lib.js";
 
 const FIRST_CONTAINERS = 8;
 const FIRST_IDS = 6; // advisory and CVE ids shown per update before "and N more"
@@ -1206,15 +1206,18 @@ function ManageMenu({ host, session, onPick }) {
 }
 
 // The form for what was picked in Manage, under the host's details.
-function HostActions({ host, session, reload, hosts, updateCommand, mode, setMode }) {
+function HostActions({ host, session, reload, hosts, updateCommand, mode, setMode, checks = [], editable = false }) {
   const [name, setName] = useState(host.name);
+  const [dropChecks, setDropChecks] = useState(true);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
-  useEffect(() => { setName(host.name); setError(null); }, [mode, host.name]);
+  useEffect(() => { setName(host.name); setDropChecks(true); setError(null); }, [mode, host.name]);
   if (!session?.signed_in) return null;
+  const related = editable ? hostChecks(host, checks) : [];
   const rename = async (e) => {
     e.preventDefault();
     try {
-      const out = await send("PUT", `/api/companions/${host.id}/name`, { name: name.trim() }, session.csrf);
+      const out = await send("PUT", `/api/companions/${encodeURIComponent(host.id)}/name`, { name: name.trim() }, session.csrf);
       setMode(null);
       open(out.name);
       reload();
@@ -1223,12 +1226,22 @@ function HostActions({ host, session, reload, hosts, updateCommand, mode, setMod
     }
   };
   const remove = async () => {
+    setBusy(true);
+    setError(null);
     try {
-      await send("DELETE", `/api/companions/${host.id}`, undefined, session.csrf);
+      await send("DELETE", `/api/companions/${encodeURIComponent(host.id)}`, undefined, session.csrf);
+      if (dropChecks && related.length > 0) {
+        let { base } = await send("GET", "/api/config");
+        for (const c of related) {
+          const out = await send("DELETE", `/api/config/entries/checks/${encodeURIComponent(c.name)}?base=${encodeURIComponent(base)}`, undefined, session.csrf);
+          base = out.base;
+        }
+      }
       window.location.hash = "/hosts";
       reload();
     } catch (e) {
       setError(e.message);
+      setBusy(false);
     }
   };
   return (
@@ -1246,12 +1259,30 @@ function HostActions({ host, session, reload, hosts, updateCommand, mode, setMod
         </form>
       )}
       {mode === "remove" && (
-        <span className="inline-form small">
-          Forget {host.name} without uninstalling, for a host that is gone? Its token stops working at once. If the
-          program is still on it, run <code>sudo /usr/local/bin/argus-companion uninstall</code> there{host.read_only ? "" : ", or use Uninstall instead"}.
-          <button className="btn btn-small" onClick={remove}>Remove</button>
-          <button className="btn btn-small" onClick={() => setMode(null)}>Keep</button>
-        </span>
+        <div className="panel small">
+          <p>
+            Forget <strong>{host.name}</strong> without uninstalling, for a host that is gone? Its token stops working at once.
+            If the program is still on it, run <code>sudo /usr/local/bin/argus-companion uninstall</code> there{host.read_only ? "" : ", or use Uninstall instead"}.
+          </p>
+          {related.length > 0 && (
+            <label className="toggle" style={{ margin: "8px 0" }}>
+              <input type="checkbox" checked={dropChecks} onChange={(e) => setDropChecks(e.target.checked)} disabled={busy} />
+              <span>
+                Also remove {related.length} check{related.length === 1 ? "" : "s"} for this host
+                <small>{related.map((c) => c.name).join(", ")}</small>
+              </span>
+            </label>
+          )}
+          {host.stacks?.length > 0 && (
+            <p className="muted">Remember to remove <code>hosts/{host.name}</code> from your deploy repo if this host is retired.</p>
+          )}
+          <div className="actions">
+            <button className="btn btn-small btn-danger" disabled={busy} onClick={remove}>
+              {busy ? "Removing…" : dropChecks && related.length ? `Remove host and ${related.length} check${related.length === 1 ? "" : "s"}` : "Remove"}
+            </button>
+            <button className="btn btn-small" disabled={busy} onClick={() => setMode(null)}>Keep</button>
+          </div>
+        </div>
       )}
       {error && <p className="form-error" role="alert">{error}</p>}
     </div>
@@ -1474,7 +1505,7 @@ function Overview({ host, suggestions, session, reload, updateCommand, hosts }) 
   );
 }
 
-function HostDetail({ host, tab, session, reload, refs, backups, hostNames, suggestions, updateCommand, hosts }) {
+function HostDetail({ host, tab, session, reload, refs, backups, hostNames, suggestions, updateCommand, hosts, checks, editable }) {
   const r = host.report ?? {};
   const [manage, setManage] = useState(null);
   useEffect(() => setManage(null), [host.id]);
@@ -1509,7 +1540,7 @@ function HostDetail({ host, tab, session, reload, refs, backups, hostNames, sugg
         <p className="muted hd-build">{[r.kernel && `kernel ${r.kernel}`, r.arch,
           r.version && `companion ${r.version.replace(/\+([0-9a-f]{7})[0-9a-f]*$/, "+$1")}`].filter(Boolean).join(" · ")}</p>
       </>}
-      <HostActions host={host} session={session} reload={reload} hosts={hosts} updateCommand={updateCommand} mode={manage} setMode={setManage} />
+      <HostActions host={host} session={session} reload={reload} hosts={hosts} updateCommand={updateCommand} mode={manage} setMode={setManage} checks={checks} editable={editable} />
       <nav className="subtabs hd-tabs">
         {tabs.map(([k, label]) => (
           <a key={k} href={`#/hosts?host=${encodeURIComponent(host.name)}&tab=${k}`} aria-current={k === current ? "page" : undefined}>{label}</a>
@@ -1823,7 +1854,7 @@ function Uninstalled({ list }) {
   });
 }
 
-export default function Hosts({ data, session, reload, start, refs = [] }) {
+export default function Hosts({ data, session, reload, start, refs = [], checks = [], editable = false }) {
   const [adding, setAdding] = useState(false);
   const route = useHostRoute();
   // #/hosts?add=<name>: "Add it by hand instead" on a guest Argus could not reach.
@@ -1839,7 +1870,7 @@ export default function Hosts({ data, session, reload, start, refs = [] }) {
         <HostDetail host={selected} tab={route.tab} session={session} reload={reload} refs={refs}
                     backups={backups.filter((b) => b.server !== selected.name)} hostNames={hostNames}
                     suggestions={(start?.suggestions ?? []).filter((g) => g.host === selected.name)}
-                    updateCommand={data?.update_command ?? ""} hosts={hosts} />
+                    updateCommand={data?.update_command ?? ""} hosts={hosts} checks={checks} editable={editable} />
       </section>
     );
   }

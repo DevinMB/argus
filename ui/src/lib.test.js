@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { acrossSites, attention, backupLabel, failedUnits, filterHostTree, guestsNet, hostNeedsAction, hostsSummary, installHelp, guestHostName, hostSub, hostTree, overviewHeadline, overviewIssues, patchLabel, patchNowBlocker, bytes, diskTone, hostSentence, sortContainers, errorText, pagingSentence, watcherSentence, jobLine, took, ago, agoText, filterChecks, groupChecks, headline, isPublic, joinList, ringOrder, safeHashHref, safeHref, safeHttpHref, siteName, siteNote, summarize, jobResult, lifecycle, lifecycleHeadline, nextRun, recentMerges, scheduleDay, tidyTitle, httpText, endpoint, duplicates, placeOf, machineOf, advisoryUrl, cvss, hostStatus, hostTone, updatesSummary, updatesWaiting, pickedByDefault , companionsSummary, lastSeenOnly, guestTone, gazeAt, wanderGaze, GAZE_REACH } from "./lib.js";
+import { acrossSites, attention, backupLabel, failedUnits, filterHostTree, guestsNet, hostChecks, hostNeedsAction, hostsSummary, installHelp, guestHostName, hostSub, hostTree, overviewHeadline, overviewIssues, patchLabel, patchNowBlocker, bytes, diskTone, hostSentence, sortContainers, errorText, pagingSentence, watcherSentence, jobLine, took, ago, agoText, filterChecks, groupChecks, headline, isPublic, joinList, ringOrder, safeHashHref, safeHref, safeHttpHref, siteName, siteNote, summarize, jobResult, lifecycle, lifecycleHeadline, nextRun, recentMerges, scheduleDay, tidyTitle, httpText, endpoint, duplicates, placeOf, machineOf, advisoryUrl, cvss, hostStatus, hostTone, updatesSummary, updatesWaiting, pickedByDefault , companionsSummary, lastSeenOnly, guestTone, gazeAt, wanderGaze, GAZE_REACH } from "./lib.js";
 
 const c = (name, status, extra = {}) => ({
   name, status, site: "B", group: "apps", target: `http://${name}/`, ...extra,
@@ -449,6 +449,17 @@ describe("checks of one port, and where a check runs", () => {
     expect(placeOf(c("b", "http", "https://shop.example/"), hosts)).toBe("Websites");
     expect(placeOf(c("c", "http", "http://192.168.10.5:8123/"), hosts)).toBe("Other devices");
     expect(placeOf(c("d", "tcp", "127.0.0.1:8787", { companion: "atlas-lab" }), hosts)).toBe("atlas-lab");
+  });
+  it("finds every check tied to a host for removal", () => {
+    const host = { name: "shop-vm", address: "10.0.0.25" };
+    const checks = [
+      c("shop-vm", "http", "https://shop.example/"),
+      c("shop-lan", "http", "http://10.0.0.25:8080/"),
+      c("shop-local", "tcp", "127.0.0.1:9000", { companion: "shop-vm" }),
+      c("other", "http", "http://10.0.0.26:8080/"),
+    ];
+    expect(hostChecks(host, checks).map((x) => x.name)).toEqual(["shop-vm", "shop-lan", "shop-local"]);
+    expect(hostChecks(null, checks)).toEqual([]);
   });
 });
 
