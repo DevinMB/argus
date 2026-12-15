@@ -222,6 +222,11 @@ async def test_connect_github_makes_an_app_and_uses_installation_tokens(client, 
         set((b or {}).get("permissions", {}).values()) <= {"read"} for b in fake.token_bodies)
     assert "workflows" not in (fake.token_bodies[0] or {}).get("permissions", {})
 
+    # Hiding a repo takes effect in /api/updates immediately without waiting for the next poll.
+    r = client.put("/api/github", json={"hidden": ["ann/notes"]}, headers=csrf)
+    assert r.status_code == 200
+    assert [x["name"] for x in client.get("/api/updates").json()["repos"]] == ["shop"]
+
     # A pasted token cannot sneak in beside the app; disconnecting forgets both.
     assert client.put("/api/github", json={"token": PAT}, headers=csrf).status_code == 409
     view = client.post("/api/github/disconnect", headers=csrf).json()

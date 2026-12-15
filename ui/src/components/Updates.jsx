@@ -154,13 +154,30 @@ function PipelineBehind({ repos, csrf }) {
   );
 }
 
-function Details({ repo, now, csrf }) {
+function Details({ repo, now, csrf, reload }) {
+  const [confirmHide, setConfirmHide] = useState(false);
+  const [hiding, setHiding] = useState(false);
+  const [hideErr, setHideErr] = useState(null);
   const byGate = repo.merged.filter((m) => isAuto(m.by)).length;
   const wireHref = csrf && !repo.check ? `#/?add=${encodeURIComponent(repo.name)}` : null;
   const built = (repo.track ?? []).some((s) => s.key === "built" && s.status === "done");
   const deployed = (repo.track ?? []).some((s) => s.key === "deployed");
+  const fullName = repo.owner && repo.repo ? `${repo.owner}/${repo.repo}` : null;
   const imageHint = repo.owner && repo.repo && repo.main?.sha
     ? `ghcr.io/${repo.owner.toLowerCase()}/${repo.repo.toLowerCase()}:sha-${repo.main.sha}` : null;
+  const hideRepo = async () => {
+    setHiding(true);
+    setHideErr(null);
+    try {
+      const g = await send("GET", "/api/github");
+      const hidden = (g.repos ?? []).filter((x) => x.hidden).map((x) => x.full_name);
+      await send("PUT", "/api/github", { hidden: [...new Set([...hidden, fullName])] }, csrf);
+      reload?.();
+    } catch (e) {
+      setHideErr(e.message);
+      setHiding(false);
+    }
+  };
   return (
     <div className="app-more">
       <Track steps={repo.track} now={now} wireHref={wireHref} />
@@ -207,7 +224,18 @@ function Details({ repo, now, csrf }) {
         <span>{repo.merged.length} merged in 14 days{repo.merged.length ? `, ${byGate} by the gate` : ""}</span>
         <span>{repo.alerts == null ? "alerts unreadable" : repo.alerts.length ? "" : "no open alerts"}</span>
         {repo.check && <a href={`#/check/${encodeURIComponent(repo.check)}`}>health check: {repo.check}</a>}
+        {csrf && fullName && !repo.configured && !confirmHide && (
+          <button className="link-button" onClick={() => setConfirmHide(true)}>Hide from Apps</button>
+        )}
       </p>
+      {confirmHide && (
+        <p className="small muted">
+          Hide <strong>{fullName}</strong> from Apps? You can show it again in <a href="#/github">Settings, GitHub</a>.{" "}
+          <button className="btn btn-small" disabled={hiding} onClick={hideRepo}>{hiding ? "Hiding…" : "Hide"}</button>{" "}
+          <button className="link-button" disabled={hiding} onClick={() => setConfirmHide(false)}>Cancel</button>
+        </p>
+      )}
+      {hideErr && <p className="form-error small" role="alert">{hideErr}</p>}
     </div>
   );
 }
@@ -219,7 +247,7 @@ const lastChange = (repo) => {
 
 // One app as a row: its state in words, when it last changed, and the full
 // track when opened.
-function AppRow({ repo, state, now, open, onToggle, grouped, csrf }) {
+function AppRow({ repo, state, now, open, onToggle, grouped, csrf, reload }) {
   // When it went live if we know, else when its newest change merged.
   const when = state.deployedAt ? `deployed ${agoText(now - state.deployedAt)}`
     : repo.main?.started_at ? `merged ${agoText(now - repo.main.started_at)}` : "";
@@ -238,7 +266,7 @@ function AppRow({ repo, state, now, open, onToggle, grouped, csrf }) {
           <span className="app-chev" aria-hidden="true">▸</span>
         </span>
       </button>
-      {open && <Details repo={repo} now={now} csrf={csrf} />}
+      {open && <Details repo={repo} now={now} csrf={csrf} reload={reload} />}
     </li>
   );
 }
@@ -266,7 +294,7 @@ function Recent({ repos, now }) {
 
 // Per app: where its newest change is on the way to production, in words.
 // Data is polled from GitHub by Argus. #/updates/<repo> opens one app.
-export default function Updates({ updates, now, focus, csrf }) {
+export default function Updates({ updates, now, focus, csrf, reload }) {
   const [opened, setOpened] = useState(() => new Set(focus ? [focus] : []));
   const [lastFocus, setLastFocus] = useState(focus);
   if (focus !== lastFocus) {
@@ -332,7 +360,7 @@ export default function Updates({ updates, now, focus, csrf }) {
             <ul className="apps">
               {list.map(({ repo, state }) => (
                 <AppRow key={repo.name} repo={repo} state={state} now={now} grouped={key === "done" && state.label === "Up to date"}
-                        open={opened.has(repo.name)} onToggle={() => toggle(repo.name)} csrf={csrf} />
+                        open={opened.has(repo.name)} onToggle={() => toggle(repo.name)} csrf={csrf} reload={reload} />
               ))}
             </ul>
           </section>

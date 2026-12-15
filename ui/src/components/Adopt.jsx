@@ -63,7 +63,7 @@ export default function Adopt({ host, project, session, onDone, onCancel }) {
           {(reading || !pv || pv.state === "collecting") && !error && (
             <p className="muted small" role="status">Asking {host} for its files…</p>
           )}
-          {pv?.state === "error" && <p className="form-error">Could not read it: {pv.error}</p>}
+          {pv?.state === "error" && <p className="form-error" role="alert">Could not read it: {pv.error}</p>}
           {pv?.state === "ready" && (
             <>
               <p className="small">It stays in <code>{pv.dir}</code> on {host}. Nothing moves, and data next to
@@ -92,7 +92,7 @@ export default function Adopt({ host, project, session, onDone, onCancel }) {
                 {pv.unreadable_env_lines > 0 && <span className="st-failing"> {pv.unreadable_env_lines} line(s) of its .env were not KEY=value and are left out.</span>}
               </p>
               {pv.blockers.length > 0 && (
-                <ul className="blockers">
+                <ul className="blockers" role="alert">
                   {pv.blockers.map((b) => (
                     <li key={b.text} className="st-failing small">
                       {b.text} {safeHashHref(b.href) && <a href={safeHashHref(b.href)}>Go there</a>}

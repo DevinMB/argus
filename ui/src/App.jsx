@@ -312,9 +312,10 @@ export default function App() {
       {!locked && !settingsView && !data && error && <p className="banner banner-error">Cannot reach the Argus API: {error}</p>}
 
       {!locked && data && view === "hosts" && <Hosts data={data.companions} session={session} reload={reload} start={data.start}
+                 checks={checks} editable={editable}
                  refs={[...data.jobs.map((j) => `job:${j.name}`), ...data.heartbeats.map((h) => `heartbeat:${h.name}`)]} />}
 
-      {!locked && data && view === "updates" && <Updates updates={data.updates} now={now} focus={focus}
+      {!locked && data && view === "updates" && <Updates updates={data.updates} now={now} focus={focus} reload={reload}
                                                              csrf={session?.signed_in ? session.csrf : undefined} />}
 
       {!locked && data && view === "checks" && (
