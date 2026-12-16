@@ -35,6 +35,12 @@ export default function UrgentRule({ session }) {
         <small>A lower line means more nights with a run: a kernel collects 7s most weeks.
           When to be told about a fix that waits is set on <a href="#/alerts?tab=what">Alerts, What alerts you</a>.</small>
       </label>
+      <label className="toggle">
+        <input type="checkbox" checked={Boolean(sec.install_remote_only)}
+               disabled={sec.install_min == null}
+               onChange={(e) => save({ install_remote_only: e.target.checked })} />
+        <span>Only flaws reachable over the network (local flaws wait for the weekly window)</span>
+      </label>
       {note && <p className={note.ok ? "form-ok" : "form-error"} role={note.ok ? "status" : "alert"}>{note.text}</p>}
     </div>
   );

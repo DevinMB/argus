@@ -46,14 +46,28 @@ CVE_ID = re.compile(r"^CVE-\d{4}-\d{4,7}$")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS cve_scores (
-    cve TEXT PRIMARY KEY, score REAL, checked REAL NOT NULL
+    cve TEXT PRIMARY KEY, score REAL, checked REAL NOT NULL, vector TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS cve_exploited (cve TEXT PRIMARY KEY);
 """
 KEV_AT = "urgent.kev_at"
 SECURITY = "security.thresholds"
 # install_min / alert_min: a CVSS score, or None for never.
-DEFAULT_SECURITY = {"install_exploited": True, "install_min": CRITICAL, "alert_min": CRITICAL}
+DEFAULT_SECURITY = {
+    "install_exploited": True,
+    "install_min": CRITICAL,
+    "install_remote_only": False,
+    "alert_min": CRITICAL,
+}
+
+_VECTOR_MAP = {
+    "NETWORK": "network", "N": "network",
+    "ADJACENT_NETWORK": "adjacent", "ADJACENT": "adjacent", "A": "adjacent",
+    "LOCAL": "local", "L": "local",
+    "PHYSICAL": "physical", "P": "physical",
+}
+_VECTOR_RANK = {"network": 4, "adjacent": 3, "local": 2, "physical": 1, "": 0}
+_AV_RE = re.compile(r"(?:^|/)AV:([NALP])(?:/|$)")
 
 
 def band(score: float | None) -> str:
@@ -64,19 +78,41 @@ def band(score: float | None) -> str:
             "medium" if score >= 4 else "low")
 
 
-def base_score(record: dict) -> float | None:
-    """The highest CVSS base score a CVE record gives: its publisher's or one
-    added by CISA's enrichment (the record's adp containers)."""
+def _attack_vector(body: dict) -> str:
+    raw = body.get("attackVector") or body.get("accessVector")
+    if isinstance(raw, str):
+        mapped = _VECTOR_MAP.get(raw.strip().upper())
+        if mapped:
+            return mapped
+    vs = body.get("vectorString")
+    if isinstance(vs, str):
+        m = _AV_RE.search(vs)
+        if m:
+            return _VECTOR_MAP.get(m.group(1), "")
+    return ""
+
+
+def score_and_vector(record: dict) -> tuple[float | None, str]:
+    """The highest CVSS base score a CVE record gives, paired with its attack
+    vector ("network", "adjacent", "local", "physical", or "")."""
     containers = record.get("containers") or {}
-    found = []
+    found: list[tuple[float, str]] = []
     for part in [containers.get("cna") or {}, *(containers.get("adp") or [])]:
         for metric in part.get("metrics") or []:
             for name, body in metric.items():
                 if name.startswith("cvss") and isinstance(body, dict):
                     score = body.get("baseScore")
                     if isinstance(score, int | float) and 0 <= score <= 10:
-                        found.append(float(score))
-    return max(found) if found else None
+                        found.append((float(score), _attack_vector(body)))
+    if not found:
+        return None, ""
+    return max(found, key=lambda x: (x[0], _VECTOR_RANK.get(x[1], 0)))
+
+
+def base_score(record: dict) -> float | None:
+    """The highest CVSS base score a CVE record gives: its publisher's or one
+    added by CISA's enrichment (the record's adp containers)."""
+    return score_and_vector(record)[0]
 
 
 class Urgent:
@@ -87,10 +123,18 @@ class Urgent:
         self.error = ""
         with self.db:
             self.db.executescript(SCHEMA)
+            cols = {r[1] for r in self.db.execute("PRAGMA table_info(cve_scores)")}
+            if "vector" not in cols:
+                self.db.execute("ALTER TABLE cve_scores ADD COLUMN vector TEXT NOT NULL DEFAULT ''")
+                self.db.execute("UPDATE cve_scores SET checked = 0")
         self.exploited = {r[0] for r in self.db.execute("SELECT cve FROM cve_exploited")}
-        self.scores: dict[str, tuple[float | None, float]] = {
-            r[0]: (r[1], r[2])
-            for r in self.db.execute("SELECT cve, score, checked FROM cve_scores")}
+        self.scores: dict[str, tuple[float | None, float]] = {}
+        self.vectors: dict[str, str] = {}
+        for cve, score, checked, vec in self.db.execute(
+                "SELECT cve, score, checked, vector FROM cve_scores"):
+            self.scores[cve] = (score, checked)
+            if vec:
+                self.vectors[cve] = vec
 
     # --- what is urgent ---
 
@@ -100,6 +144,9 @@ class Urgent:
     def score(self, cve: str) -> float | None:
         return self.scores.get(cve, (None, 0))[0]
 
+    def vector(self, cve: str) -> str:
+        return self.vectors.get(cve, "")
+
     def why(self, cve: str) -> str:
         """Why a fix for this CVE cannot wait: "exploited", "critical" (its score
         reaches the owner's line, 9.0 unless changed) or ""."""
@@ -108,7 +155,11 @@ class Urgent:
             return "exploited"
         score = self.score(cve)
         line = t["install_min"]
-        return "critical" if line is not None and score is not None and score >= line else ""
+        if line is None or score is None or score < line:
+            return ""
+        if t.get("install_remote_only") and self.vector(cve) in ("local", "physical"):
+            return ""
+        return "critical"
 
     def of(self, packages: list[dict]) -> list[dict]:
         """The pending security updates that are urgent, each with the CVEs that
@@ -130,6 +181,12 @@ class Urgent:
         person can see how serious each one is (not only the urgent ones)."""
         return {c: score for p in packages or [] for c in p.get("cves") or []
                 if (score := self.scores.get(c, (None, 0))[0]) is not None}
+
+    def vectors_of(self, packages: list[dict]) -> dict[str, str]:
+        """The CVSS attack vector ("network", "adjacent", "local", "physical") of
+        each CVE these updates fix, where known."""
+        return {c: vec for p in packages or [] for c in p.get("cves") or []
+                if (vec := self.vectors.get(c))}
 
     def worth_alerting(self, packages: list[dict]) -> list[dict]:
         """The pending security updates worth an alert while they wait: one
@@ -217,21 +274,26 @@ class Urgent:
             try:
                 r = await self.client.get(CVE_URL + cve, timeout=20)
                 if r.status_code == 404:
-                    score = None  # reserved or not published yet
+                    score, vec = None, ""  # reserved or not published yet
                 else:
                     r.raise_for_status()
-                    score = base_score(r.json())
+                    score, vec = score_and_vector(r.json())
             except (httpx.HTTPError, ValueError, TypeError, AttributeError):
                 failed += 1
                 if failed >= 3:
                     break  # the source is down: try again next pass
                 continue
             self.scores[cve] = (score, now)
+            if vec:
+                self.vectors[cve] = vec
+            else:
+                self.vectors.pop(cve, None)
             with self.db:
                 self.db.execute(
-                    "INSERT INTO cve_scores (cve, score, checked) VALUES (?, ?, ?)"
+                    "INSERT INTO cve_scores (cve, score, checked, vector) VALUES (?, ?, ?, ?)"
                     " ON CONFLICT(cve) DO UPDATE SET score = excluded.score,"
-                    " checked = excluded.checked", (cve, score, now))
+                    " checked = excluded.checked, vector = excluded.vector",
+                    (cve, score, now, vec))
             await asyncio.sleep(0.2)
         if failed:
             errors.append("the CVE database did not answer")

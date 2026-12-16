@@ -1087,6 +1087,8 @@ button.ctable-row:hover { background: var(--raise); }
 .cvss-down { color: var(--down); border-color: rgb(255 107 94 / 0.45); background: rgb(255 107 94 / 0.08); }
 .cvss-failing { color: var(--failing); border-color: rgb(242 184 75 / 0.4); background: rgb(242 184 75 / 0.07); }
 .cvss-quiet { color: var(--muted); }
+.cve-vec { font-size: 11px; color: var(--muted); }
+.cve-vec-remote { color: var(--failing); }
 .pkgs li { grid-template-columns: minmax(0, 1fr) auto; }
 .pkgs li > .row-act { display: none; }
 

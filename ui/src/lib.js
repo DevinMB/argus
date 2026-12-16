@@ -482,12 +482,37 @@ export function guestHostName(name) {
 
 // What on a host needs a look, worst first, as short tags: [tone, text].
 // How serious a CVE is, from its CVSS base score (the bands CVSS itself
-// names). The tone picks the tag colour.
+// names). Red is reserved for critical (9.0+) and actively exploited flaws;
+// high (7.0 to 8.9) is amber so scheduled security fixes do not read like an outage.
 export function cvss(score) {
   if (typeof score !== "number") return null;
   const band = score >= 9 ? "critical" : score >= 7 ? "high" : score >= 4 ? "medium" : "low";
-  const tone = band === "critical" || band === "high" ? "down" : band === "medium" ? "failing" : "quiet";
+  const tone = band === "critical" ? "down" : band === "high" ? "failing" : "quiet";
   return { score: score.toFixed(1), band, tone, label: `${score.toFixed(1)} ${band}` };
+}
+
+// Reachability hint from a CVE's CVSS attack vector.
+export function attackVectorLabel(vector) {
+  if (vector === "network") return { label: "remote", remote: true, title: "Reachable over the network" };
+  if (vector === "adjacent") return { label: "LAN", remote: false, title: "Reachable from the local network" };
+  if (vector === "local") return { label: "local", remote: false, title: "Needs local access on this host" };
+  if (vector === "physical") return { label: "physical", remote: false, title: "Needs physical access to this machine" };
+  return null;
+}
+
+// Calm schedule context shown under pending updates on a host's Overview.
+export function updatesScheduleNote(host) {
+  const pending = host?.report?.updates?.pending ?? 0;
+  if (!pending) return null;
+  const urgent = host?.patching?.urgent?.pending?.length ?? 0;
+  if (urgent > 0) return null;
+  const plan = host?.patching?.plan;
+  if (plan?.elsewhere) return "Patched outside Argus.";
+  if (plan?.enabled) {
+    const [, when] = patchLabel(host);
+    return `Scheduled for its next patch window (${when}).`;
+  }
+  return null;
 }
 
 export function attention(host) {

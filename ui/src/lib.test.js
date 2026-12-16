@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { acrossSites, attention, backupLabel, failedUnits, filterHostTree, guestsNet, hostChecks, hostNeedsAction, hostsSummary, installHelp, guestHostName, hostSub, hostTree, overviewHeadline, overviewIssues, patchLabel, patchNowBlocker, bytes, diskTone, hostSentence, sortContainers, errorText, pagingSentence, watcherSentence, jobLine, took, ago, agoText, filterChecks, groupChecks, headline, isPublic, joinList, ringOrder, safeHashHref, safeHref, safeHttpHref, siteName, siteNote, summarize, jobResult, lifecycle, lifecycleHeadline, nextRun, recentMerges, scheduleDay, tidyTitle, httpText, endpoint, duplicates, placeOf, machineOf, advisoryUrl, cvss, hostStatus, hostTone, updatesSummary, updatesWaiting, pickedByDefault , companionsSummary, lastSeenOnly, guestTone, gazeAt, wanderGaze, GAZE_REACH } from "./lib.js";
+import { acrossSites, attackVectorLabel, attention, backupLabel, failedUnits, filterHostTree, guestsNet, hostChecks, hostNeedsAction, hostsSummary, installHelp, guestHostName, hostSub, hostTree, overviewHeadline, overviewIssues, patchLabel, patchNowBlocker, bytes, diskTone, hostSentence, sortContainers, errorText, pagingSentence, watcherSentence, jobLine, took, ago, agoText, filterChecks, groupChecks, headline, isPublic, joinList, ringOrder, safeHashHref, safeHref, safeHttpHref, siteName, siteNote, summarize, jobResult, lifecycle, lifecycleHeadline, nextRun, recentMerges, scheduleDay, tidyTitle, httpText, endpoint, duplicates, placeOf, machineOf, advisoryUrl, cvss, hostStatus, hostTone, updatesScheduleNote, updatesSummary, updatesWaiting, pickedByDefault , companionsSummary, lastSeenOnly, guestTone, gazeAt, wanderGaze, GAZE_REACH } from "./lib.js";
 
 const c = (name, status, extra = {}) => ({
   name, status, site: "B", group: "apps", target: `http://${name}/`, ...extra,
@@ -489,12 +489,26 @@ describe("advisoryUrl", () => {
 });
 
 describe("cvss", () => {
-  it("names the band CVSS uses and colours the serious ones", () => {
+  it("names the band CVSS uses and reserves red for critical", () => {
     expect(cvss(9.8)).toMatchObject({ label: "9.8 critical", tone: "down" });
-    expect(cvss(7)).toMatchObject({ label: "7.0 high", tone: "down" });
-    expect(cvss(5.3)).toMatchObject({ label: "5.3 medium", tone: "failing" });
+    expect(cvss(7)).toMatchObject({ label: "7.0 high", tone: "failing" });
+    expect(cvss(5.3)).toMatchObject({ label: "5.3 medium", tone: "quiet" });
     expect(cvss(2.1)).toMatchObject({ label: "2.1 low", tone: "quiet" });
     expect(cvss(undefined)).toBeNull();
+  });
+  it("labels CVE attack vectors and pending update schedule", () => {
+    expect(attackVectorLabel("network")).toMatchObject({ label: "remote", remote: true });
+    expect(attackVectorLabel("local")).toMatchObject({ label: "local", remote: false });
+    expect(attackVectorLabel("adjacent")).toMatchObject({ label: "LAN", remote: false });
+    expect(attackVectorLabel("")).toBeNull();
+    expect(updatesScheduleNote({
+      report: { updates: { pending: 4 } },
+      patching: { plan: { enabled: true, day: 3, time: "03:00" }, urgent: { pending: [] } },
+    })).toBe("Scheduled for its next patch window (Thu 03:00).");
+    expect(updatesScheduleNote({
+      report: { updates: { pending: 4 } },
+      patching: { plan: { enabled: true, day: 3, time: "03:00" }, urgent: { pending: [{ name: "nginx" }] } },
+    })).toBeNull();
   });
 });
 

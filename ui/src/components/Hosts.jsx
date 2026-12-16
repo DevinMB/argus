@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { send } from "../api.js";
 import Adopt from "./Adopt.jsx";
 import UrgentRule from "./UrgentRule.jsx";
-import { advisoryUrl, agoText, attention, backupLabel, bytes, containerTrouble, cvss, diskTone, filterHostTree, guestHostName, hostChecks, hostSentence, hostStatus, hostTone, lastSeenOnly, guestTone, updatesWaiting, pickedByDefault, attentionTab, hostSub, hostTree, guestsNet, installHelp, patchLabel, patchNowBlocker, sortContainers } from "../lib.js";
+import { advisoryUrl, agoText, attackVectorLabel, attention, backupLabel, bytes, containerTrouble, cvss, diskTone, filterHostTree, guestHostName, hostChecks, hostSentence, hostStatus, hostTone, lastSeenOnly, guestTone, updatesScheduleNote, updatesWaiting, pickedByDefault, attentionTab, hostSub, hostTree, guestsNet, installHelp, patchLabel, patchNowBlocker, sortContainers } from "../lib.js";
 
 const FIRST_CONTAINERS = 8;
 const FIRST_IDS = 6; // advisory and CVE ids shown per update before "and N more"
@@ -1376,7 +1376,7 @@ function FailedUnits({ host, session, reload }) {
 
 // Each pending update and, for a security one, why: its advisories and CVEs,
 // linked to the distro's own pages (design: the distro's sources only).
-function PackageList({ packages, os, pending, urgent = [], scores = {} }) {
+function PackageList({ packages, os, pending, urgent = [], scores = {}, vectors = {} }) {
   const [all, setAll] = useState(false);
   const hot = Object.fromEntries(urgent.map((u) => [u.name, u]));
   // A kernel update can fix hundreds of CVEs: the worst-scored few show, the
@@ -1407,11 +1407,13 @@ function PackageList({ packages, os, pending, urgent = [], scores = {} }) {
               <span className="row-sub why">{whyIds(p).map((id) => {
                 const url = advisoryUrl(id, os);
                 const sev = cvss(scores?.[id]);
+                const vec = attackVectorLabel(vectors?.[id]);
                 return (
                   <span key={id} className="cve">
                     {url ? <a className="mono" href={url} target="_blank" rel="noopener noreferrer">{id}</a>
                       : <span className="mono">{id}</span>}
                     {sev && <span className={`cvss cvss-${sev.tone}`} title={`CVSS base score ${sev.score} of 10 (${sev.band})`} aria-label={`CVSS ${sev.score}, ${sev.band}`}>{sev.score}</span>}
+                    {vec && <span className={`cve-vec${vec.remote ? " cve-vec-remote" : ""}`} title={vec.title}>{vec.label}</span>}
                   </span>
                 );
               })}
@@ -1431,7 +1433,7 @@ function PackageList({ packages, os, pending, urgent = [], scores = {} }) {
               ? <span className={`tag tag-${worst(p).tone}`} title="The highest CVSS base score, out of 10, among the flaws this update fixes">{worst(p).label}</span>
               : hot[p.name] && !hot[p.name].cves.some((c) => c.why === "exploited")
               ? <span className="tag tag-down" title={urgentWhy(hot[p.name])}>critical</span>
-              : p.security ? <span className={`tag tag-${p.severity === "Critical" || p.severity === "Important" ? "down" : "failing"}`}>
+              : p.security ? <span className={`tag tag-${p.severity === "Critical" ? "down" : "failing"}`}>
                 {p.severity ? `${p.severity.toLowerCase()} security` : "security"}</span> : null}</span>
           <span className="row-act" />
         </li>
@@ -1470,12 +1472,13 @@ function Overview({ host, suggestions, session, reload, updateCommand, hosts }) 
       </Section>
       {r.disks?.length > 0 && <Section title="disks"><Disks disks={r.disks} /></Section>}
       {(r.updates || r.reboot_required) && (
-        <Section title="updates" about="Next to each CVE is its CVSS score, out of 10, from the public CVE record: low under 4, medium to 6.9, high to 8.9, critical from 9. An update's tag shows its worst score. Being exploited means CISA lists the flaw as used in real attacks. A CVE only days old may have no score yet.">
+        <Section title="updates" about="Next to each CVE is its CVSS score, out of 10, from the public CVE record: low under 4, medium to 6.9, high to 8.9 (amber), critical from 9 (red). Remote means reachable over the network; local means an attacker already needs access on this host. Being exploited means CISA lists the flaw as used in real attacks. A CVE only days old may have no score yet.">
           <p className="small">
             {r.updates?.pending != null && (r.updates.pending
               ? `${r.updates.pending} waiting${r.updates.security != null ? `, ${r.updates.security} of them security` : ""} (${r.updates.manager}).`
               : `Up to date (${r.updates.manager}).`)}
             {r.reboot_required && <span className="st-failing"> Needs a reboot.</span>}
+            {updatesScheduleNote(host) && <span className="muted"> {updatesScheduleNote(host)}</span>}
           </p>
           {r.updates?.phased?.length > 0 && (
             <p className="small muted">
@@ -1484,7 +1487,7 @@ function Overview({ host, suggestions, session, reload, updateCommand, hosts }) 
               Ubuntu releases some updates to a growing share of machines, and apt installs {r.updates.phased.length === 1 ? "it" : "them"} here when this host's turn comes. Nothing to do.
             </p>
           )}
-          {r.updates?.packages?.length > 0 && <PackageList packages={r.updates.packages} os={r.os} pending={r.updates.pending} urgent={host.patching?.urgent?.pending} scores={host.patching?.urgent?.scores} />}
+          {r.updates?.packages?.length > 0 && <PackageList packages={r.updates.packages} os={r.os} pending={r.updates.pending} urgent={host.patching?.urgent?.pending} scores={host.patching?.urgent?.scores} vectors={host.patching?.urgent?.vectors} />}
         </Section>
       )}
       {r.failed_units?.length > 0 && <FailedUnits host={host} session={session} reload={reload} />}
