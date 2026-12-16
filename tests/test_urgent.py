@@ -6,7 +6,7 @@ import httpx
 import test_patching
 from test_patching import PLAN, enroll, job_ok, report
 
-from argus.urgent import CVE_URL, KEV_URL, Urgent, base_score
+from argus.urgent import CVE_URL, KEV_URL, Urgent, base_score, score_and_vector
 
 env = test_patching.env  # the same Argus, clock and signed-in admin
 
@@ -176,6 +176,11 @@ def test_base_score_reads_the_publisher_and_cisas_enrichment():
     assert base_score({"containers": {"cna": {}}}) is None
     assert base_score({"containers": {"cna": {"metrics": [
         {"cvssV3_1": {"baseScore": "x"}}]}}}) is None
+    assert score_and_vector({"containers": {"cna": {"metrics": [
+        {"cvssV3_1": {"baseScore": 8.8, "attackVector": "LOCAL"}}]}}}) == (8.8, "local")
+    vec_rec = {"containers": {"cna": {"metrics": [
+        {"cvssV3_1": {"baseScore": 8.8, "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N"}}]}}}
+    assert score_and_vector(vec_rec) == (8.8, "network")
 
 
 def test_lookups_ask_only_about_pending_cves_and_keep_what_they_knew(tmp_path, clock):
@@ -290,7 +295,8 @@ def test_the_owner_sets_what_goes_in_at_once_and_what_alerts(env):
     ups = pending(("vim", ["CVE-2027-0002"]), ("tar", ["CVE-2027-0003"]))
     # The defaults: 7.8 neither goes in at once nor alerts.
     assert c.get("/api/alerts").json()["security"] == {
-        "install_exploited": True, "install_min": 9.0, "alert_min": 9.0}
+        "install_exploited": True, "install_min": 9.0,
+        "install_remote_only": False, "alert_min": 9.0}
     assert "patch" not in report(c, nas, local=WED_0305, updates=ups)
     assert "patch-cve:nas" not in al.problems()
 
@@ -332,3 +338,34 @@ def test_exploited_can_wait_for_the_window_but_still_alerts(env):
     c.put("/api/alerts", headers=csrf, json={"security": {
         "install_exploited": False, "install_min": None, "alert_min": None}})
     assert "patch-cve:nas" not in al.problems()
+
+
+def test_remote_only_lets_local_flaws_wait_while_remote_and_exploited_install(env):
+    c, csrf, rt, clock = env
+    nas = enroll(c, csrf, "nas")
+    c.put("/api/patching/nas", headers=csrf, json={**PLAN, "backup": "job:nas-backup"})
+    job_ok(c, rt, clock, "nas-backup")
+    u = c.app.state.urgent
+    u.scores = {
+        "CVE-2027-1001": (8.8, clock.now),  # local high
+        "CVE-2027-1002": (8.4, clock.now),  # remote high
+        "CVE-2027-1003": (7.8, clock.now),  # local but actively exploited
+    }
+    u.vectors = {
+        "CVE-2027-1001": "local",
+        "CVE-2027-1002": "network",
+        "CVE-2027-1003": "local",
+    }
+    u.exploited = {"CVE-2027-1003"}
+    r = c.put("/api/alerts", headers=csrf, json={"security": {
+        "install_exploited": True, "install_min": 8.0,
+        "install_remote_only": True, "alert_min": 9.0}})
+    assert r.status_code == 200 and r.json()["security"]["install_remote_only"] is True
+    ups = pending(("passwd", ["CVE-2027-1001"]), ("nginx", ["CVE-2027-1002"]),
+                  ("sudo", ["CVE-2027-1003"]))
+    got = u.of(ups["packages"])
+    assert [g["name"] for g in got] == ["nginx", "sudo"]
+    assert u.vectors_of(ups["packages"]) == {
+        "CVE-2027-1001": "local", "CVE-2027-1002": "network", "CVE-2027-1003": "local"}
+    run = report(c, nas, local=WED_0305, updates=ups)["patch"]
+    assert run["level"] == "urgent" and run["packages"] == ["nginx", "sudo"]

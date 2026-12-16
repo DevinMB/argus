@@ -596,12 +596,12 @@ class Patching:
         p = self.plan(host)
         safety = self.safety(host, report)
         runs = self.runs(host)
+        pkgs = ((report or {}).get("updates") or {}).get("packages") or []
         urgent = {"pending": self.urgent_pending(host, report),
                   "skipped": self.urgent_skipped.get(host),
                   "data": self.urgent.status() if self.urgent is not None else None,
-                  "scores": self.urgent.scores_of(
-                      ((report or {}).get("updates") or {}).get("packages") or [])
-                  if self.urgent is not None else {}}
+                  "scores": self.urgent.scores_of(pkgs) if self.urgent is not None else {},
+                  "vectors": self.urgent.vectors_of(pkgs) if self.urgent is not None else {}}
         requested = bool(self.settings.get(REQUEST + host))
         busy = self.running() if requested else None
         return {"plan": p, "safety": safety, "runs": runs, "elsewhere": self.elsewhere(p),

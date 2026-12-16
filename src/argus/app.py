@@ -177,6 +177,7 @@ class SecurityThresholds(BaseModel):
     model_config = ConfigDict(extra="forbid")
     install_exploited: bool = True
     install_min: float | None = Field(9.0, ge=4.0, le=10.0)
+    install_remote_only: bool = False
     alert_min: float | None = Field(9.0, ge=0.1, le=10.0)
 
 
