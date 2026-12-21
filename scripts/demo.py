@@ -121,7 +121,7 @@ class Client:
         return json.loads(raw) if raw else None
 
 
-def report(c: Client, token: str, name: str, h: dict) -> None:
+def report(c: Client, token: str, name: str, h: dict, version: str = "1.0.0+demo") -> None:
     containers = [{"name": n, "image": img, "state": "running", "health": health,
                    "status": "Up 3 days" + (f" ({health})" if health else ""), "project": proj,
                    "ports": ports, "working_dir": f"/srv/stacks/{proj}" if proj else "",
@@ -132,7 +132,7 @@ def report(c: Client, token: str, name: str, h: dict) -> None:
     pending, security = h["updates"]
     now = time.localtime()
     c.call("POST", "/companion/report", {
-        "nonce": secrets.token_urlsafe(16), "version": "1.0.0+demo", "hostname": name,
+        "nonce": secrets.token_urlsafe(16), "version": version, "hostname": name,
         "os": h["os"], "kernel": h["kernel"], "arch": h.get("arch", "amd64"),
         "uptime": 3 * 86400, "containers": containers, "failed_units": h["units"],
         "disks": [{"mount": m, "total": int(t * GB), "used": int(u * GB)}
@@ -187,9 +187,11 @@ def main() -> None:
     c.call("POST", "/heartbeat/photo-sync")
     # Take (and drop) an export, as a careful owner would; it quiets the reminder.
     c.call("POST", "/api/export", {"password": a.password, "passphrase": secrets.token_hex(16)})
+    ver = (c.call("GET", "/api/info").get("version") or "1.0.0").split("+")[0]
+    companion_ver = f"{ver}+demo"
     while True:
         for name, h in HOSTS.items():
-            report(c, tokens[name], name, h)
+            report(c, tokens[name], name, h, version=companion_ver)
         if not a.loop:
             break
         time.sleep(20)
