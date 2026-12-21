@@ -580,10 +580,11 @@ export function overviewIssues({ checks = [], companions = [], updates = null } 
     }
     const hot = h.patching?.urgent?.pending ?? [];
     if (hot.length) {
+      const names = hot.slice(0, 3).map((p) => (typeof p === "string" ? p : p?.name)).filter(Boolean);
       out.push({
         key: `urgent:${h.name}`, kind: "security", tone: "down", title: h.name,
         status: "urgent CVE",
-        detail: `${hot.length} urgent security fix${hot.length === 1 ? "" : "es"} waiting (${hot.slice(0, 3).join(", ")}${hot.length > 3 ? ", …" : ""})`,
+        detail: `${hot.length} urgent security fix${hot.length === 1 ? "" : "es"} waiting${names.length ? ` (${names.join(", ")}${hot.length > 3 ? ", …" : ""})` : ""}`,
         href: `${base}&tab=patching`,
       });
     }

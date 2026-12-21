@@ -583,7 +583,7 @@ describe("filterHostTree", () => {
 describe("overview whole-homelab attention and summaries", () => {
   const upSum = { total: 5, up: 5, failing: 0, down: 0, unknown: 0, paused: 0 };
   const companions = [
-    { name: "pve1", status: "ok", patching: { urgent: { pending: ["openssl"] }, runs: [] }, stacks: [] },
+    { name: "pve1", status: "ok", patching: { urgent: { pending: [{ name: "openssl", cves: [{ id: "CVE-2026-0001", why: "exploited", score: 9.8 }] }] }, runs: [] }, stacks: [] },
     { name: "frame-lab", status: "ok", patching: { runs: [] }, stacks: [{ name: "framehub", path: "sites/frame-lab/framehub", status: "failed", detail: "read-only" }] },
     { name: "clean", status: "ok", patching: { runs: [] }, stacks: [{ name: "app", path: "sites/clean/app", status: "deployed" }] },
   ];
@@ -592,6 +592,7 @@ describe("overview whole-homelab attention and summaries", () => {
     expect(companions.filter(hostNeedsAction).map((h) => h.name)).toEqual(["pve1", "frame-lab"]);
     const issues = overviewIssues({ checks: [c("web", "up")], companions });
     expect(issues.map((i) => [i.kind, i.title])).toEqual([["security", "pve1"], ["deploy", "framehub on frame-lab"]]);
+    expect(issues[0].detail).toBe("1 urgent security fix waiting (openssl)");
     expect(issues[0].href).toBe("#/hosts?host=pve1&tab=patching");
     expect(issues[1].href).toBe("#/hosts?host=frame-lab&tab=deploys");
   });
