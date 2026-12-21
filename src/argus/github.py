@@ -264,13 +264,13 @@ class Poller:
                                per_page=10)
         has_ci = runs is not None
         if not has_ci:
-            runs = await self._get(f"{base}/actions/runs", branch=t.branch, per_page=20)
+            runs = await self._get(f"{base}/actions/runs", branch=t.branch, per_page=30)
         run = next((x for x in (runs or {}).get("workflow_runs", [])
                     if x["event"] in BUILD_EVENTS), None)
         if has_ci:
             # A newer commit built only by another workflow (a merge gate that
             # dispatches a release rather than CI) is still main's newest build.
-            every = await self._get(f"{base}/actions/runs", branch=t.branch, per_page=20)
+            every = await self._get(f"{base}/actions/runs", branch=t.branch, per_page=30)
             newest = next((x for x in (every or {}).get("workflow_runs", [])
                            if x.get("event") in BUILD_EVENTS), None)
             if newest and (run is None or (newest["head_sha"] != run["head_sha"]
@@ -293,6 +293,14 @@ class Poller:
         for p in merged:
             await self._merger(base, repo.name, p["number"])
         main = await self._main(base, repo.name, run) if run else None
+        # GitHub's Actions API can transiently return an older run list; never
+        # regress main to a workflow run created before the one already seen.
+        prev = (self.repos.get(t.name) or {}).get("main")
+        if prev and prev.get("created_at") is not None and (
+                main is None or main["created_at"] < prev["created_at"]):
+            log.warning("%s: ignoring stale main build %s (older than previous %s)",
+                        t.name, main["sha"] if main else "none", prev["sha"])
+            main = prev
         return {
             "name": t.name,
             "branch": t.branch,
@@ -347,6 +355,7 @@ class Poller:
             # Without the "(#12)" a squash merge appends; the track shows the PR itself.
             "title": re.sub(r"\s*\(#\d+\)$", "", message.splitlines()[0]) if message else "",
             "pr": pr, "merged_by": await self._merger(base, repo, pr) if pr else None,
+            "created_at": ts(run["created_at"]),
             "started_at": ts(run.get("run_started_at") or run["created_at"]),
             "updated_at": ts(run["updated_at"]),
             "trivy": trivy, "failed_step": failed,

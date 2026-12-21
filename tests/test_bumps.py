@@ -19,9 +19,10 @@ COMPOSE = ("services:\n  web: {image: ghcr.io/ann/shop:sha-aaaaaaa}\n"
 
 
 class FakeGitHub:
-    def __init__(self):
+    def __init__(self, compare=None):
         self.writes = []
         self.head = "c" * 40
+        self.compare = compare or {}
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         path, auth = request.url.path, request.headers.get("authorization")
@@ -50,6 +51,8 @@ class FakeGitHub:
         }
         if path in routes:
             return httpx.Response(200, json=routes[path])
+        if path in self.compare:
+            return httpx.Response(200, json=self.compare[path])
         return httpx.Response(404, json={})
 
 
@@ -90,6 +93,27 @@ async def test_no_bump_when_the_repo_moved_or_nothing_changes(tmp_path):
     fake.head = "d" * 40  # someone pushed since Argus read it
     assert await d.bump([("ann", "shop", "bbbbbbb")]) is None
     assert fake.writes == []
+
+
+async def test_no_bump_backwards_to_an_ancestor_commit(tmp_path):
+    # If GitHub reports the candidate build is behind the currently deployed SHA,
+    # Argus refuses to downgrade compose.yml (even on a fresh start with no prior poll).
+    fake = FakeGitHub(compare={
+        "/repos/ann/shop/compare/aaaaaaa...05a11dd": {"status": "behind", "behind_by": 14},
+        "/repos/ann/notes/compare/1111111...2222222": {"status": "ahead", "ahead_by": 2},
+    })
+    d, settings = setup(tmp_path, fake)
+    settings.set_secret(WRITE_TOKEN, WRITE)
+    await d.refresh()
+    assert await d.bump([("ann", "shop", "05a11dd")]) is None
+    assert fake.writes == []
+    # A mixed batch still bumps the repo that moved forward while skipping the downgrade.
+    assert await d.bump([("ann", "shop", "05a11dd"), ("ann", "notes", "2222222")]) == "n" * 40
+    (_, _, tree), (_, _, commit), _ = fake.writes
+    text = tree["tree"][0]["content"]
+    assert "shop:sha-aaaaaaa" in text and "shop-api:sha-aaaaaaa" in text
+    assert "notes:sha-2222222" in text
+    assert commit["message"].startswith("Deploy: notes sha-2222222")
 
 
 def test_track_from_companions():

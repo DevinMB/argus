@@ -401,6 +401,19 @@ class Deploys:
         await self.refresh()
         return sha
 
+    async def _is_behind(self, owner: str, repo: str, old: str, new: str) -> bool:
+        """True when GitHub reports `new` is an ancestor of `old` (a downgrade).
+        Returns False when GitHub cannot compare (404/422 or transient error) so
+        a missing or rewritten commit does not block a real deploy."""
+        if old == new[:len(old)] or new == old[:len(new)]:
+            return False
+        try:
+            cmp = await self.poller._get(
+                f"/repos/{owner}/{repo}/compare/{old}...{new}", missing=(404, 422))
+        except (httpx.HTTPError, ValueError):
+            return False
+        return bool(cmp and cmp.get("status") == "behind")
+
     async def bump(self, builds: list[tuple[str, str, str]]) -> str | None:
         """Commit the new tags to the deploy repo in one commit. Returns the
         commit, or None when there was nothing to do or the repo moved."""
@@ -408,6 +421,26 @@ class Deploys:
         if not changed or not isinstance(self.source(), GitHubSource) \
                 or not self.settings.has_secret(WRITE_TOKEN):
             return None
+        # Refuse to move a stack backwards to an ancestor of what it already
+        # runs (for instance when GitHub's Actions API transiently serves an
+        # older run list).
+        fresh: list[tuple[str, str, str]] = []
+        for owner, repo, sha in builds:
+            deployed = {s for p in self.placements(owner, repo) for s in p["shas"]}
+            behind = False
+            for old in sorted(deployed):
+                if await self._is_behind(owner, repo, old, sha):
+                    log.warning("skipping tag bump for %s/%s: %s is behind deployed %s",
+                                owner, repo, sha[:7], old)
+                    behind = True
+                    break
+            if not behind:
+                fresh.append((owner, repo, sha))
+        if len(fresh) != len(builds):
+            changed = self.bumps(fresh)
+            if not changed:
+                return None
+            builds = fresh
         what = ", ".join(sorted({f"{repo} sha-{sha[:7]}" for owner, repo, sha in builds
                                  if any(image_re(owner, repo).search(t)
                                         for t in changed.values())}))
