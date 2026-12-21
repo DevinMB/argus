@@ -189,6 +189,46 @@ async def test_main_follows_a_newer_build_by_another_workflow():
     assert p.repos["shop"]["main"]["sha"] == "abc1234"
 
 
+async def test_poll_ignores_stale_older_main_build():
+    # Once a newer main build is seen, a transient stale Actions API response
+    # with an older run does not regress main backwards.
+    current: dict = {}
+
+    def dispatch(request: httpx.Request) -> httpx.Response:
+        return current["transport"].handle_request(request)
+
+    current["transport"], _ = fake_github()
+    p = Poller("t0k", clock=lambda: NOW, transport=httpx.MockTransport(dispatch))
+    await p.poll(GH, [REPOS[0]])
+    assert p.repos["shop"]["main"]["sha"] == "abc1234"
+
+    # Next poll: Actions API transiently serves a month-old run.
+    older_run = {"id": 50, "event": "push", "status": "completed", "conclusion": "success",
+                 "head_sha": "05a11dd9999", "html_url": "run50",
+                 "created_at": "2026-12-15T07:00:00Z", "updated_at": "2026-12-15T07:05:00Z",
+                 "head_commit": {"message": "Old merge (#1)"}}
+    current["transport"], _ = fake_github({
+        "/repos/Owner/shop/actions/workflows/ci.yml/runs": {"workflow_runs": [older_run]},
+        "/repos/Owner/shop/actions/runs": {"workflow_runs": [older_run]},
+        "/repos/Owner/shop/actions/runs/50/jobs": {"jobs": []},
+    })
+    await p.poll(GH, [REPOS[0]])
+    assert p.repos["shop"]["main"]["sha"] == "abc1234"
+
+    # A newer run still advances main normally.
+    newer_run = {"id": 150, "event": "push", "status": "completed", "conclusion": "success",
+                 "head_sha": "f1f3c719999", "html_url": "run150",
+                 "created_at": "2027-01-15T09:00:00Z", "updated_at": "2027-01-15T09:05:00Z",
+                 "head_commit": {"message": "New merge (#12)"}}
+    current["transport"], _ = fake_github({
+        "/repos/Owner/shop/actions/workflows/ci.yml/runs": {"workflow_runs": [newer_run]},
+        "/repos/Owner/shop/actions/runs": {"workflow_runs": [newer_run]},
+        "/repos/Owner/shop/actions/runs/150/jobs": {"jobs": []},
+    })
+    await p.poll(GH, [REPOS[0]])
+    assert p.repos["shop"]["main"]["sha"] == "f1f3c71"
+
+
 # ---- tracks ----
 
 def state(**over) -> dict:
