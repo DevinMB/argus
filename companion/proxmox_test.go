@@ -119,3 +119,40 @@ func TestProxmoxIsReadInTheBackground(t *testing.T) {
 		t.Errorf("stale: %+v", s)
 	}
 }
+
+func TestProxmoxRetriesSoonerOnStorageErrorAndRefreshesGuestStatus(t *testing.T) {
+	root := t.TempDir()
+	p := proxmoxPaths{filepath.Join(root, "pve"), filepath.Join(root, "run"),
+		filepath.Join(root, "cg"), filepath.Join(root, "proc")}
+	write(t, filepath.Join(p.PVEDir, "storage.cfg"),
+		"nfs: unas\n\tpath "+filepath.Join(root, "not-mounted-yet")+"\n\tcontent backup\n")
+	write(t, filepath.Join(p.PVEDir, "nodes", "pve1", "lxc", "100.conf"), "hostname: argus\n")
+
+	c := &Collector{Proxmox: p}
+	c.proxmox("pve1")
+	deadline := time.Now().Add(5 * time.Second)
+	var got *Proxmox
+	for got == nil && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+		got = c.proxmox("pve1")
+	}
+	if got == nil || got.Error == "" || len(got.Guests) != 1 || got.Guests[0].Status != "stopped" {
+		t.Fatalf("expected boot storage error and stopped guest, got %+v", got)
+	}
+	// On a storage error, the next backup scan is scheduled in ~1 minute, not 15.
+	c.pveMu.Lock()
+	until := time.Until(c.pveNext)
+	c.pveMu.Unlock()
+	if until > 2*time.Minute {
+		t.Errorf("expected short retry on storage error, got next scan in %v", until)
+	}
+	// Once the guest starts, the very next proxmox() call reports it running
+	// immediately without waiting for the next backup scan.
+	if err := os.MkdirAll(filepath.Join(p.CgroupDir, "100"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	live := c.proxmox("pve1")
+	if live == nil || len(live.Guests) != 1 || live.Guests[0].Status != "running" {
+		t.Fatalf("expected live guest status running, got %+v", live)
+	}
+}

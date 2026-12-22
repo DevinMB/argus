@@ -424,11 +424,11 @@ def test_server_reboot_patch_fails_if_a_guest_check_stays_down(env):
     clock.now += 60
     rt.store.record("notes", Result(True, 0.05), clock.now)
     rt.store.record("vault", Result(False, 0.1, "connection refused"), clock.now)
-    # Still within the 5-minute grace window: not judged failed yet.
+    # Still within the 8-minute grace window: not judged failed yet.
     assert c.app.state.patching.runs("pve1", 1)[0]["result"] == "ok"
 
     # Past the grace window: vault stayed down, so pve1's patch run honestly flips to failed.
-    clock.now += 300
+    clock.now += 480
     probs = c.app.state.patching.problems(["pve1"])
     last = c.app.state.patching.runs("pve1", 1)[0]
     assert last["result"] == "failed"
@@ -436,4 +436,99 @@ def test_server_reboot_patch_fails_if_a_guest_check_stays_down(env):
     assert "guest check(s) did not come back: vault" in last["summary"]
     assert "notes" not in last["summary"] and "paused-app" not in last["summary"]
     assert any(k == "patch:pve1" and "vault" in detail for k, _, detail in probs)
+
+    # Once the slow-booting guest check comes back up, the failure clears itself.
+    clock.now += 60
+    rt.store.record("vault", Result(True, 0.05), clock.now)
+    probs = c.app.state.patching.problems(["pve1"])
+    last = c.app.state.patching.runs("pve1", 1)[0]
+    assert last["result"] == "ok"
+    assert "guest check(s) came back after the wait: vault" in last["summary"]
+    assert not any(k == "patch:pve1" for k, _, _ in probs)
+
+
+def test_proxmox_storage_error_is_surfaced_and_queued_patch_waits_at_boot(env):
+    """Right after a Proxmox server reboots, NFS backup storage may not be mounted yet.
+    Safety nets report the storage error rather than an old local dump, and a queued
+    Patch now waits quietly while the server is booting instead of alerting skipped."""
+    c, csrf, rt, clock = env
+    pve = enroll(c, csrf, "pve1")
+    guest = enroll(c, csrf, "app1")
+    err = "backup storage unas: open /mnt/pve/unas/dump: no such file or directory"
+    boot_px = {
+        "node": "pve1", "error": err,
+        "guests": [{"vmid": 100, "name": "app1", "type": "lxc", "status": "running",
+                    "backup": {"at": 1.0, "storage": "local"}}],
+    }
+    ok_px = {
+        "node": "pve1",
+        "guests": [{"vmid": 100, "name": "app1", "type": "lxc", "status": "running",
+                    "backup": {"at": clock.now - 3600, "storage": "unas"}}],
+    }
+    report(c, pve, uptime=3600, proxmox=ok_px)
+    report(c, guest, uptime=3600)
+    r = c.put("/api/patching/pve1", headers=csrf, json={**PLAN, "backup": "pve:guests"})
+    assert r.status_code == 200
+    r = c.put("/api/patching/app1", headers=csrf, json={**PLAN, "backup": "pve:pve1/100"})
+    assert r.status_code == 200
+
+    # Queue Patch now on app1 BEFORE pve1 reboots (as happened in bulk Patch now).
+    assert c.post("/api/patching/app1/now", headers=csrf).status_code == 200
+
+    # Server reboots: NFS backup storage is not mounted yet, only an old local dump exists.
+    report(c, pve, uptime=120, proxmox=boot_px)
+    report(c, guest, uptime=60)
+
+    views = {h["name"]: h["patching"] for h in c.get("/api/companions").json()["companions"]}
+    assert "cannot read its backup storage" in views["app1"]["safety"]["net"]
+    assert "44 days old" not in views["app1"]["safety"]["net"]
+    assert "cannot read backup storage" in views["pve1"]["safety"]["net"]
+
+    # While pve1 is still settling after boot, app1's queued Patch now waits quietly.
+    assert "patch" not in report(c, guest, local=TUE_0305)
+    assert not any(k == "patch-skipped:app1" for k, _, _ in c.app.state.patching.problems(["app1"]))
+
+    # Once pve1 mounts UNAS and reports the fresh backup, app1 patches cleanly.
+    report(c, pve, uptime=180, proxmox=ok_px)
+    run_id = report(c, guest, local=TUE_0305)["patch"]["run"]
+    report(c, guest, patch={"run": run_id, "state": "ok", "summary": "updated 1"})
+
+    # When the server is NOT freshly booted, a persistent storage error skips with its reason.
+    assert c.post("/api/patching/app1/now", headers=csrf).status_code == 200
+    report(c, pve, uptime=3600, proxmox=boot_px)
+    assert "patch" not in report(c, guest, local=TUE_0305)
+    probs = c.app.state.patching.problems(["app1"])
+    assert any(k == "patch-skipped:app1" and "unas" in detail for k, _, detail in probs)
+
+
+def test_bulk_patch_runs_guests_before_their_proxmox_server(env):
+    """When Patch now is queued on both a Proxmox server and one of its guests,
+    the server waits so it does not reboot out from under the guest."""
+    c, csrf, rt, clock = env
+    pve = enroll(c, csrf, "pve1")
+    guest = enroll(c, csrf, "app1")
+    px = {"node": "pve1", "guests": [
+        {"vmid": 100, "name": "app1", "type": "lxc", "status": "running",
+         "backup": {"at": clock.now - 3600, "storage": "unas"}},
+    ]}
+    report(c, pve, uptime=3600, proxmox=px)
+    report(c, guest, uptime=3600)
+    r = c.put("/api/patching/pve1", headers=csrf, json={**PLAN, "backup": "pve:guests"})
+    assert r.status_code == 200
+    r = c.put("/api/patching/app1", headers=csrf, json={**PLAN, "backup": "pve:pve1/100"})
+    assert r.status_code == 200
+
+    # Queue both at once (as bulk Patch now does).
+    assert c.post("/api/patching/app1/now", headers=csrf).status_code == 200
+    assert c.post("/api/patching/pve1/now", headers=csrf).status_code == 200
+
+    # Server reports first: yields to its queued guest.
+    assert "patch" not in report(c, pve, uptime=3600, proxmox=px, local=TUE_0305)
+
+    # Guest runs and finishes.
+    run_id = report(c, guest, uptime=3600, local=TUE_0305)["patch"]["run"]
+    report(c, guest, uptime=3600, patch={"run": run_id, "state": "ok", "summary": "updated 2"})
+
+    # Now the Proxmox server gets its turn.
+    assert report(c, pve, uptime=3600, proxmox=px, local=TUE_0305)["patch"]["run"]
 

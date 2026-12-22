@@ -678,7 +678,9 @@ func (c *Collector) newerKernelInstalled() *bool {
 
 // proxmox reads guests and backups in the background: a backup storage on a
 // hung NFS mount must not stop the reports. Until a read finishes, the last
-// one is sent, and after a while it says the storage is not answering.
+// one is sent, and after a while it says the storage is not answering. Guest
+// running/stopped status is refreshed from local /proc and cgroups on every
+// report, and a storage error retries in one minute instead of waiting fifteen.
 func (c *Collector) proxmox(node string) *Proxmox {
 	c.pveMu.Lock()
 	defer c.pveMu.Unlock()
@@ -689,14 +691,26 @@ func (c *Collector) proxmox(node string) *Proxmox {
 			got := collectProxmox(c.Proxmox, node)
 			c.pveMu.Lock()
 			c.pve, c.pveSince = got, time.Time{}
+			if got != nil && got.Error != "" {
+				c.pveNext = time.Now().Add(proxmoxRetry)
+			}
 			c.pveMu.Unlock()
 		}()
 	}
-	if c.pve == nil || c.pveSince.IsZero() || now.Sub(c.pveSince) < 10*time.Minute {
-		return c.pve
+	if c.pve == nil {
+		return nil
 	}
-	stale := *c.pve
-	stale.Error = "the backup storage has not answered for " +
-		strconv.Itoa(int(now.Sub(c.pveSince).Minutes())) + " minutes"
-	return &stale
+	out := *c.pve
+	if len(c.pve.Guests) > 0 {
+		out.Guests = make([]PveGuest, len(c.pve.Guests))
+		for i, g := range c.pve.Guests {
+			g.Status = guestStatus(c.Proxmox, g.Type, g.VMID)
+			out.Guests[i] = g
+		}
+	}
+	if !c.pveSince.IsZero() && now.Sub(c.pveSince) >= 10*time.Minute {
+		out.Error = "the backup storage has not answered for " +
+			strconv.Itoa(int(now.Sub(c.pveSince).Minutes())) + " minutes"
+	}
+	return &out
 }

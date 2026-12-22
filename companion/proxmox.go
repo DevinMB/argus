@@ -42,7 +42,10 @@ type pveStorage struct {
 	Disabled       bool
 }
 
-const proxmoxEvery = 15 * time.Minute
+const (
+	proxmoxEvery = 15 * time.Minute
+	proxmoxRetry = time.Minute // retry sooner when a backup storage is not mounted yet (e.g. after reboot)
+)
 
 var dumpName = regexp.MustCompile(`^vzdump-(qemu|lxc)-(\d+)-\d{4}_\d\d_\d\d-\d\d_\d\d_\d\d\.(vma|tar)(\.(zst|gz|lzo))?$`)
 
