@@ -39,7 +39,8 @@ REQUEST = "patch.request."  # + host: "patch now" pressed
 NOTICES = "patch.notices"  # good news to send once: an urgent fix went in
 URGENT_WHY = "patch.urgent_why"  # run id -> what it fixes, until the run ends
 POST_REBOOT = "patch.post_reboot"  # server reboot watches: wait for guest checks to return
-POST_REBOOT_WAIT = 5 * 60  # seconds after a server reboot before judging guest checks down
+POST_REBOOT_WAIT = 8 * 60  # seconds after a server reboot before judging guest checks down
+PVE_BOOT_SETTLE = 10 * 60  # let a booted Proxmox server mount backup storage before skipping
 TESTED = 35 * 86400  # a restore test older than this is worth a nudge
 # A run may start up to six hours after the window opens: hosts take turns, one
 # at a time, so the last of fifteen guests still gets its turn before morning.
@@ -202,6 +203,15 @@ class Patching:
                 return b["ref"]
         return ""
 
+    def _pve_error(self, server: str) -> str:
+        px = (self.rt.companions.report_of(server) or {}).get("proxmox") or {}
+        return str(px.get("error") or "")
+
+    def _pve_booting(self, server: str) -> bool:
+        rep = self.rt.companions.report_of(server) or {}
+        uptime = rep.get("uptime")
+        return uptime is not None and float(uptime) < PVE_BOOT_SETTLE
+
     def safety(self, host: str, report: dict | None) -> dict:
         """The host's safety net and what it allows."""
         p = self.plan(host)
@@ -220,14 +230,24 @@ class Patching:
             guests = self.guests_net(host, report, p["backup_days"])
             short = [g["name"] or str(g["vmid"]) for g in guests if not g["ok"]]
             counted = [g for g in guests if not g["exempt"]]
-            net = (f"every guest on it backed up within {p['backup_days']} days ({len(counted)})"
-                   if guests and not short else
-                   f"{len(short)} guest{'s' if len(short) != 1 else ''} without a recent backup: "
-                   + ", ".join(short) if short else "no guests reported yet")
+            px_err = str(((report or {}).get("proxmox") or {}).get("error") or "")
             ok = bool(guests) and not short
-            return {"net": net, "ok": ok, "snapshot": "", "backup": GUESTS, "backup_age": None,
-                    "fresh": ok, "backup_days": p["backup_days"], "guests": guests,
-                    "restore": "", "tested_age": None, "tested": False}
+            if guests and not short:
+                net = f"every guest on it backed up within {p['backup_days']} days ({len(counted)})"
+            elif px_err:
+                net = f"cannot read backup storage ({px_err})"
+            elif short:
+                net = (f"{len(short)} guest{'s' if len(short) != 1 else ''} without a recent"
+                       " backup: " + ", ".join(short))
+            else:
+                net = "no guests reported yet"
+            out = {"net": net, "ok": ok, "snapshot": "", "backup": GUESTS, "backup_age": None,
+                   "fresh": ok, "backup_days": p["backup_days"], "guests": guests,
+                   "restore": "", "tested_age": None, "tested": False}
+            if px_err and not ok:
+                out["storage_error"] = px_err
+                out["storage_server"] = host
+            return out
         # Nothing linked: a Proxmox guest's own backup, the one the page shows, counts.
         ref = p["backup"] or self.suggest(host, report, self.pve_backups(
             self.rt.companions.views()))
@@ -235,20 +255,28 @@ class Patching:
         tested_age = self._age(p["restore"]) if p["restore"] else None
         fresh = backup_age is not None and backup_age < p["backup_days"] * 86400
         tested = tested_age is not None and tested_age < TESTED
+        px_server = ref[4:].partition("/")[0] if ref.startswith("pve:") else ""
+        px_err = self._pve_error(px_server) if px_server and not fresh else ""
         if snapshot:
             net = f"a {snapshot} snapshot before each run"
         elif fresh:
             net = "a recent backup"
+        elif px_err:
+            net = f"{px_server} cannot read its backup storage ({px_err})"
         elif ref and backup_age is not None:
             net = f"its backup is {int(backup_age // 86400)} days old (limit {p['backup_days']})"
         elif p["backup"]:
             net = "its backup has never reported"
         else:
             net = "none: link a backup to patch this host"
-        return {"net": net, "ok": bool(snapshot) or fresh, "snapshot": snapshot,
-                "backup": ref, "backup_age": backup_age, "fresh": fresh,
-                "backup_days": p["backup_days"],
-                "restore": p["restore"], "tested_age": tested_age, "tested": tested}
+        out = {"net": net, "ok": bool(snapshot) or fresh, "snapshot": snapshot,
+               "backup": ref, "backup_age": backup_age, "fresh": fresh,
+               "backup_days": p["backup_days"],
+               "restore": p["restore"], "tested_age": tested_age, "tested": tested}
+        if px_err and not out["ok"]:
+            out["storage_error"] = px_err
+            out["storage_server"] = px_server
+        return out
 
     # --- runs ---
 
@@ -357,12 +385,42 @@ class Patching:
         now = self.clock()
         changed = False
         for key, w in list(watches.items()):
+            run_id = int(key)
+            finished = float(w.get("finished", 0))
+            if w.get("failed"):
+                # Keep watching after flipping to failed: if every slow-booting
+                # guest check comes back up, restore the run so the alert resolves.
+                latest = self.runs(w.get("host", ""), 1)
+                if not latest or latest[0]["id"] != run_id or latest[0]["result"] != "failed":
+                    watches.pop(key, None)
+                    changed = True
+                    continue
+                flagged = [n for n in w.get("still_bad") or [] if not self.rt.store.pause_of(n)]
+                recovered = all(
+                    (st := self.rt.store.get(n)).status == "up"
+                    and st.last_ok is not None and st.last_ok >= finished
+                    for n in flagged
+                )
+                if recovered:
+                    old_summary = latest[0]["summary"] or ""
+                    new_summary = re.sub(
+                        r"guest check\(s\) did not come back:",
+                        "guest check(s) came back after the wait:",
+                        old_summary,
+                    )
+                    with self.db:
+                        self.db.execute(
+                            "UPDATE patch_runs SET result = 'ok', summary = ? WHERE id = ?",
+                            (new_summary[:500], run_id),
+                        )
+                    watches.pop(key, None)
+                    changed = True
+                continue
             active = [n for n in w.get("checks") or [] if not self.rt.store.pause_of(n)]
             if not active:
                 watches.pop(key, None)
                 changed = True
                 continue
-            finished = float(w.get("finished", 0))
             still_bad = []
             all_fresh_up = True
             for n in active:
@@ -375,7 +433,6 @@ class Patching:
                 changed = True
                 continue
             if now >= float(w.get("deadline", 0)):
-                run_id = int(key)
                 row = self.db.execute(
                     "SELECT summary, result FROM patch_runs WHERE id = ?", (run_id,)
                 ).fetchone()
@@ -390,7 +447,9 @@ class Patching:
                             "UPDATE patch_runs SET result = 'failed', summary = ? WHERE id = ?",
                             (new_summary[:500], run_id),
                         )
-                watches.pop(key, None)
+                    watches[key] = {**w, "failed": True, "still_bad": sorted(still_bad)}
+                else:
+                    watches.pop(key, None)
                 changed = True
         if changed:
             self.settings.set(POST_REBOOT, watches or None)
@@ -414,6 +473,31 @@ class Patching:
         if self.skipped.get(host) != why:
             self.skipped_on[host] = date
         self.skipped[host] = why
+
+    def _guest_patch_queued(self, server: str, report: dict | None) -> bool:
+        """True when a reporting guest on this Proxmox server has Patch now queued,
+        so the server waits and does not reboot out from under it."""
+        px = (report or {}).get("proxmox") or {}
+        guests = px.get("guests") or []
+        if not guests:
+            return False
+        prefix = f"pve:{server}/"
+        guest_names = {
+            re.sub(r"[^a-z0-9-]", "-", str(g.get("name") or "").lower().split(".")[0]).strip("-")
+            for g in guests if g.get("name")
+        }
+        for v in self.rt.companions.views():
+            name = v["name"]
+            if name == server or v["status"] != "ok" or v["read_only"]:
+                continue
+            if not self.settings.get(REQUEST + name):
+                continue
+            gp = self.plan(name)
+            if gp["elsewhere"]:
+                continue
+            if gp["backup"].startswith(prefix) or name in guest_names:
+                return True
+        return False
 
     def grant(self, host: str, read_only: bool, report: dict | None) -> dict | None:
         """A run for this host now, or None. Records why a due window was skipped."""
@@ -447,12 +531,19 @@ class Patching:
         safety = self.safety(host, report)
         why = self._blocked(host, p, safety)
         if why:
+            # A freshly booted Proxmox server may not have mounted NFS backup
+            # storage yet; let a queued Patch now wait instead of alerting skipped.
+            if manual and safety.get("storage_error") and self._pve_booting(
+                    safety.get("storage_server", "")):
+                return None
             self._skip(host, why, local["date"])
             if manual:
                 self.settings.set(REQUEST + host, None)
             return None
         if self.running() is not None:
             return None  # one host at a time: this one waits its turn, quietly
+        if (report or {}).get("proxmox") and self._guest_patch_queued(host, report):
+            return None  # let queued guests finish before their server reboots
         self.skipped.pop(host, None)
         level, reboot = p["level"], bool(p["reboot"])
         trigger = "manual" if manual else "window"
@@ -477,6 +568,8 @@ class Patching:
                                 " failed; fix it first")
         if safety["ok"]:
             return None
+        if safety.get("storage_error"):
+            return safety["net"]
         age = safety["backup_age"]
         return (safety["net"] if p["backup"] == GUESTS
                 else f"its backup ({safety['backup']}) is {int(age // 86400)} days old,"

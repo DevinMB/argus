@@ -103,7 +103,7 @@ ROOTS
   cat > /etc/systemd/system/argus-companion.service <<UNIT
 [Unit]
 Description=Argus companion: reports this host to Argus
-After=network-online.target
+After=network-online.target pvestatd.service pve-guests.service
 Wants=network-online.target
 
 [Service]
