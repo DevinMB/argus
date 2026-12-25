@@ -36,7 +36,7 @@ from fastapi.staticfiles import StaticFiles
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
-from argus import backup, configsrc, ghauth, github, leave, pipeline, start
+from argus import backup, configsrc, ghauth, github, leave, lockaudit, pipeline, start
 from argus.adopt import Adoption
 from argus.alerts import (
     ALERTMANAGER_EXAMPLE,
@@ -694,7 +694,12 @@ def create_app(runtime: Runtime | None = None, start_scheduler: bool = True,
             rt.store.db, settings, client, rt.clock,
             lambda: {c for v in rt.companions.views()
                      for p in ((v["report"] or {}).get("updates") or {}).get("packages") or []
-                     if p.get("security") for c in p.get("cves") or []})
+                     if p.get("security") for c in p.get("cves") or []}
+            | {a["cve"] for st in gh.repos.values()
+               for a in (st.get("alerts") or []) if a.get("cve")})
+        if poller is None:
+            gh.auditor = lockaudit.LockAuditor(
+                client, clock=rt.clock, score_lookup=app.state.urgent.score)
         alerter.gh, alerter.urgent = gh, app.state.urgent
         app.state.images = Images(
             rt.store.db, client, rt.clock,

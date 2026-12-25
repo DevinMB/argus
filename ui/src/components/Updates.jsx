@@ -125,7 +125,7 @@ function PipelineBehind({ repos, csrf }) {
       {behind.length > 0 && (
         <p>
           <strong>{behind.length === 1 ? "1 repo runs" : `${behind.length} repos run`} an older version of Argus&apos;s pipeline.</strong>{" "}
-          Version {latest} keeps tokens away from the code each build runs, and waits a week before taking a new release.
+          Version {latest} scans lockfiles directly (including Rust and Go), keeps tokens away from PR builds, holds 0.x minor bumps for review, and waits a week before taking a new release.
           Open each one and press <strong>Update the pipeline</strong>:{" "}
           {behind.map((r, i) => (
             <span key={r.name}>{i ? ", " : ""}<a href={`#/updates/${encodeURIComponent(r.name)}`}>{r.name}</a></span>
@@ -203,15 +203,23 @@ function Details({ repo, now, csrf, reload }) {
           </ul>
         </>
       )}
+      {repo.missing_dependabot?.length > 0 && (
+        <p className="small st-failing">
+          Not watched by Dependabot:{" "}
+          {repo.missing_dependabot.map((m) => `${m.ecosystem} (${m.directory})`).join(", ")}.{" "}
+          Add entries in <code>.github/dependabot.yml</code> so update PRs arrive for those lockfiles.
+        </p>
+      )}
       {repo.alerts?.length > 0 && (
         <>
           <h4 className="eyebrow">security alerts</h4>
           <ul className="prs alerts">
             {repo.alerts.map((a) => (
-              <li key={a.url}>
-                <Link href={a.url}>{a.package}: {a.summary}</Link>
+              <li key={`${a.url}-${a.package}-${a.id ?? ""}`}>
+                <Link href={a.url}>{a.package}: {a.summary}{a.id ? ` (${a.id})` : ""}</Link>
                 <span className={`chip sev-${a.severity}`}>{a.severity}</span>
-                <span className="muted">open {agoText(now - a.created_at)}</span>
+                {a.source === "lockfile" && <span className="chip">lockfile</span>}
+                {a.created_at && <span className="muted">open {agoText(now - a.created_at)}</span>}
               </li>
             ))}
           </ul>
@@ -252,6 +260,8 @@ function AppRow({ repo, state, now, open, onToggle, grouped, csrf, reload }) {
   const when = state.deployedAt ? `deployed ${agoText(now - state.deployedAt)}`
     : repo.main?.started_at ? `merged ${agoText(now - repo.main.started_at)}` : "";
   const alerts = repo.alerts?.length ?? 0;
+  const worstAlert = alerts > 0 ? (["critical", "high", "medium", "low", "unrated"]
+    .find((s) => repo.alerts.some((a) => a.severity === s)) ?? "unrated") : null;
   return (
     <li id={`app-${repo.name}`} className={`app app-${state.tone}`}>
       <button className="app-row" aria-expanded={open} onClick={onToggle}>
@@ -261,7 +271,7 @@ function AppRow({ repo, state, now, open, onToggle, grouped, csrf, reload }) {
         {/* Up to date, the newest change says it all; how it ships sits in the label column. */}
         <span className="app-sentence">{grouped ? lastChange(repo) : state.sentence}</span>
         <span className="app-when">
-          {alerts > 0 && <span className="chip sev-high">{alerts} alert{alerts > 1 ? "s" : ""}</span>}
+          {alerts > 0 && <span className={`chip sev-${worstAlert}`}>{alerts} alert{alerts > 1 ? "s" : ""}</span>}
           {when}
           <span className="app-chev" aria-hidden="true">▸</span>
         </span>

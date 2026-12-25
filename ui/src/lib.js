@@ -229,6 +229,11 @@ export function lifecycle(repo) {
     return out("merging", "failing", "Waits for you",
       `${major[0].title} is a major version: review it and merge${more(major)}.`, major[0].url, true);
   }
+  if (repo.missing_dependabot?.length) {
+    const gaps = repo.missing_dependabot.map((m) => `${m.ecosystem} (${m.directory})`).join(", ");
+    return out("testing", "failing", "Not fully watched",
+      `Dependabot does not watch ${gaps}.`, updates?.url, true);
+  }
   const moving = steps.find((s) => s.status === "running" && s.key !== "updates");
   if (moving) {
     const [column, label] = {

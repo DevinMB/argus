@@ -501,3 +501,19 @@ def test_a_repo_finds_its_check_by_name_when_argus_yml_does_not_link_one():
     assert check_for("vault-mcp", checks) == "vault-mcp-b"  # several: the one that alerts
     assert check_for("mars", checks) == ""  # several, none alerts: no guess
     assert check_for("atlas", checks) == ""
+
+
+def test_track_flags_uncovered_dependabot_and_honest_compiled_scan():
+    s = state(
+        missing_dependabot=[{"ecosystem": "cargo", "directory": "/server-rs"}],
+        compiled_lockfiles=True,
+        lockfiles_audited=False,
+    )
+    steps = {x["key"]: x for x in track(s, UP, FRESH, NOW)}
+    assert steps["updates"]["status"] == "waiting"
+    assert "cargo (/server-rs)" in steps["updates"]["detail"]
+    assert "lockfiles not scanned" in steps["built"]["detail"]
+
+    s2 = state(compiled_lockfiles=True, lockfiles_audited=True)
+    steps2 = {x["key"]: x for x in track(s2, UP, FRESH, NOW)}
+    assert "audited by Argus" in steps2["built"]["detail"]

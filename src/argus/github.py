@@ -28,7 +28,7 @@ from urllib.parse import quote
 
 import httpx
 
-from argus import pipeline
+from argus import lockaudit, pipeline
 from argus.config import GitHub, Repo
 from argus.ghauth import REDISCOVER, Credentials, StaticToken
 
@@ -129,8 +129,10 @@ class _Auth(httpx.Auth):
 
 class Poller:
     def __init__(self, creds: Credentials | str | None, clock: Callable[[], float] = time.time,
-                 transport: httpx.AsyncBaseTransport | None = None) -> None:
+                 transport: httpx.AsyncBaseTransport | None = None,
+                 auditor: lockaudit.LockAuditor | None = None) -> None:
         self.clock = clock
+        self.auditor = auditor
         self.client = httpx.AsyncClient(
             base_url=API, timeout=20, transport=transport, auth=_Auth(self),
             headers={"Accept": "application/vnd.github+json",
@@ -288,6 +290,43 @@ class Poller:
             text = base64.b64decode((f or {}).get("content", "")).decode(errors="replace")
             pipe = {"kind": pipeline.kind_of(text), "version": pipeline.version_of(text)}
         pipe["latest"] = pipeline.VERSION
+        # Lockfiles & Dependabot coverage (ETag-cached; 304 costs zero rate limit).
+        tree = await self._get(f"{base}/git/trees/{quote(t.branch, safe='')}",
+                               missing=(404, 409), recursive="1")
+        missing_dep: list[dict] = []
+        compiled_lockfiles = False
+        lock_alerts: list[dict] = []
+        lockfiles_audited = False
+        if tree:
+            blobs = [(x["path"], x.get("sha", "")) for x in tree.get("tree") or []
+                     if x.get("type") == "blob"]
+            paths = [p for p, _ in blobs]
+            path_set = set(paths)
+            dep_text = None
+            if ".github/dependabot.yml" in path_set:
+                df = await self._get(f"{base}/contents/.github/dependabot.yml", ref=t.branch)
+                if df and df.get("content"):
+                    dep_text = base64.b64decode(df["content"]).decode(errors="replace")
+            if ".github/dependabot.yml" in path_set or has_ci:
+                missing_dep = pipeline.missing_dependabot(paths, dep_text)
+            compiled_lockfiles = pipeline.has_compiled_lockfiles(paths)
+            locks = sorted(
+                (p, sha) for p, sha in blobs
+                if p.rsplit("/", 1)[-1] in lockaudit.LOCKFILES
+                and not (pipeline.SKIP_DIRS & set(p.split("/")[:-1]))
+            )
+            if self.auditor is not None and locks:
+                shas = tuple(locks)
+                if self.auditor.needs_scan(t.name, shas):
+                    texts: dict[str, str] = {}
+                    for p, sha in locks:
+                        raw = await self._read_blob(base, p, sha, t.branch)
+                        if raw is not None:
+                            texts[p] = raw
+                    lock_alerts = await self.auditor.scan(t.name, shas, texts)
+                else:
+                    lock_alerts = self.auditor.cached_alerts(t.name)
+                lockfiles_audited = True
         now = self.clock()
         merged = [p for p in closed if p["merged_at"] and now - ts(p["merged_at"]) < MERGED_WINDOW]
         for p in merged:
@@ -301,6 +340,14 @@ class Poller:
             log.warning("%s: ignoring stale main build %s (older than previous %s)",
                         t.name, main["sha"] if main else "none", prev["sha"])
             main = prev
+        gh_alerts = None if alerts is None else [
+            {"severity": a["security_vulnerability"]["severity"],
+             "package": a["security_vulnerability"]["package"]["name"],
+             "summary": a["security_advisory"]["summary"],
+             "cve": a["security_advisory"].get("cve_id") or "",
+             "created_at": ts(a["created_at"]), "url": a["html_url"]}
+            for a in alerts
+        ]
         return {
             "name": t.name,
             "branch": t.branch,
@@ -317,19 +364,25 @@ class Poller:
                  "dependabot": p["user"]["login"] == DEPENDABOT}
                 for p in merged
             ],
-            "alerts": None if alerts is None else [
-                {"severity": a["security_vulnerability"]["severity"],
-                 "package": a["security_vulnerability"]["package"]["name"],
-                 "summary": a["security_advisory"]["summary"],
-                 "cve": a["security_advisory"].get("cve_id") or "",
-                 "created_at": ts(a["created_at"]), "url": a["html_url"]}
-                for a in alerts
-            ],
+            "alerts": lockaudit.merge_alerts(gh_alerts, lock_alerts),
             "stack": await self._stack(gh, repo, hosts) if gh and repo.stack else None,
             "dependabot": dependabot_runs((dyn or {}).get("workflow_runs", [])),
+            "missing_dependabot": missing_dep,
+            "compiled_lockfiles": compiled_lockfiles,
+            "lockfiles_audited": lockfiles_audited,
             "pipeline": pipe,
             "owner": t.owner, "repo": repo.name,
         }
+
+    async def _read_blob(self, base: str, path: str, sha: str, branch: str) -> str | None:
+        f = await self._get(f"{base}/contents/{quote(path, safe='/')}", ref=branch)
+        if f and f.get("content") and f.get("encoding") == "base64":
+            return base64.b64decode(f["content"]).decode(errors="replace")
+        if sha and (f is None or (f.get("size") or 0) <= lockaudit.MAX_LOCKFILE_BYTES):
+            blob = await self._get(f"{base}/git/blobs/{quote(sha, safe='')}")
+            if blob and blob.get("content") and blob.get("encoding") == "base64":
+                return base64.b64decode(blob["content"]).decode(errors="replace")
+        return None
 
     async def _merger(self, base: str, repo: str, number: int) -> str | None:
         key = (repo, number)
@@ -342,6 +395,7 @@ class Poller:
         jobs = (await self._get(f"{base}/actions/runs/{run['id']}/jobs") or {}).get("jobs", [])
         steps = [(j["name"], s) for j in jobs for s in j.get("steps", [])]
         trivy = next((s["conclusion"] for _, s in steps if s["name"].startswith("Trivy")), None)
+        audit = next((s["conclusion"] for _, s in steps if s["name"].startswith("Audit")), None)
         failed = next((f"{j}: {s['name']}" for j, s in steps if s["conclusion"] in BAD), None)
         message = (run.get("head_commit") or {}).get("message", "")
         m = PR_REF.search(message)
@@ -358,7 +412,7 @@ class Poller:
             "created_at": ts(run["created_at"]),
             "started_at": ts(run.get("run_started_at") or run["created_at"]),
             "updated_at": ts(run["updated_at"]),
-            "trivy": trivy, "failed_step": failed,
+            "trivy": trivy, "audit": audit, "failed_step": failed,
         }
 
     async def _update(self, base: str, pr: dict) -> dict:
@@ -554,6 +608,12 @@ def track(state: dict, check: dict | None, beats: dict[str, dict], now: float,
     elif dep and dep["failed"]:
         add("updates", "failed", f"Dependabot's last look failed: {dep['failed']}", dep["url"],
             dep["last_run"])
+    elif state.get("missing_dependabot"):
+        gaps = ", ".join(f"{m['ecosystem']} ({m['directory']})"
+                         for m in state["missing_dependabot"])
+        add("updates", "waiting", f"Not watched by Dependabot: {gaps}{alerts}",
+            f"{state['url']}/blob/{state.get('branch', 'main')}/.github/dependabot.yml",
+            at=dep and dep["last_run"])
     else:
         looked = "Dependabot last looked for new versions" if dep else "No Dependabot runs seen"
         add("updates", "done", f"No open update PRs. {looked}{alerts}", at=dep and dep["last_run"])
@@ -568,8 +628,15 @@ def track(state: dict, check: dict | None, beats: dict[str, dict], now: float,
         if built == "running":
             add("built", "running", f"Building {main['sha']}", main["url"], main["started_at"])
         elif built == "success":
-            scan = {"success": "Trivy clean", None: "no Trivy step"}.get(
-                main["trivy"], f"Trivy {main['trivy']}")
+            if main.get("audit") == "success" and main["trivy"] == "success":
+                scan = "Trivy & lockfile audit clean"
+            elif main["trivy"] == "success" and state.get("compiled_lockfiles"):
+                scan = ("Trivy OS clean; lockfiles audited by Argus"
+                        if state.get("lockfiles_audited")
+                        else "Trivy OS only (lockfiles not scanned)")
+            else:
+                scan = {"success": "Trivy clean", None: "no Trivy step"}.get(
+                    main["trivy"], f"Trivy {main['trivy']}")
             add("built", "done", f"sha-{main['sha']}, {scan}", main["url"], main["updated_at"])
         else:
             add("built", "failed", f"Failed at {main['failed_step'] or 'an unknown step'}",
