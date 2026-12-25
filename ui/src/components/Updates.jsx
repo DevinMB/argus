@@ -210,6 +210,12 @@ function Details({ repo, now, csrf, reload }) {
           Add entries in <code>.github/dependabot.yml</code> so update PRs arrive for those lockfiles.
         </p>
       )}
+      {(repo.lockfile_audit?.status === "failed" || repo.lockfile_audit?.status === "incomplete") && (
+        <p className="small st-failing" role="alert">
+          Lockfile audit {repo.lockfile_audit.status}
+          {repo.lockfile_audit.error ? `: ${repo.lockfile_audit.error}` : ""}. Retried on the next poll.
+        </p>
+      )}
       {repo.alerts?.length > 0 && (
         <>
           <h4 className="eyebrow">security alerts</h4>

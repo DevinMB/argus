@@ -7,6 +7,7 @@ import json
 import httpx
 import pytest
 
+from argus import lockaudit
 from argus.lockaudit import (
     OSV_BATCH,
     OSV_VULN,
@@ -42,7 +43,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 """
 
 
-def test_lockfile_parsers_extract_third_party_packages():
+def test_lockfile_parsers_extract_third_party_packages_and_skip_private_workspaces():
     assert parse_cargo_lock(CARGO_LOCK) == [
         ("libsqlite3-sys", "0.30.1"),
         ("crypto-bigint", "0.5.5"),
@@ -52,6 +53,9 @@ def test_lockfile_parsers_extract_third_party_packages():
         "lockfileVersion": 3,
         "packages": {
             "": {"name": "app", "version": "1.0.0"},
+            "packages/internal-secret": {"name": "@private/secret", "version": "1.0.0"},
+            "node_modules/@private/secret": {"resolved": "packages/internal-secret", "link": True},
+            "node_modules/local-pkg": {"resolved": "file:../local-pkg", "version": "1.0.0"},
             "node_modules/vite": {"version": "8.3.4"},
             "node_modules/a/node_modules/@scope/pkg": {"version": "2.1.0"},
         },
@@ -112,16 +116,141 @@ async def test_lock_auditor_surfaces_rustsec_and_skips_informational():
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         auditor = LockAuditor(client, clock=lambda: now[0], score_lookup=scores.get)
         shas = (("server-rs/Cargo.lock", "blob1"),)
-        alerts = await auditor.scan("frames", shas, {"server-rs/Cargo.lock": CARGO_LOCK})
-        assert [(a["id"], a["package"], a["severity"], a["cve"]) for a in alerts] == [
+        res = await auditor.scan("frames", shas, {"server-rs/Cargo.lock": CARGO_LOCK})
+        assert res.status == "ok" and res.error == ""
+        assert [(a["id"], a["package"], a["severity"], a["cve"]) for a in res.alerts] == [
             ("RUSTSEC-2026-0459", "libsqlite3-sys", "medium", "CVE-2026-119375"),
             ("RUSTSEC-2026-0387", "crypto-bigint", "unrated", ""),
         ]
-        assert alerts[0]["url"] == "https://rustsec.org/advisories/RUSTSEC-2026-0459.html"
+        assert res.alerts[0]["url"] == "https://rustsec.org/advisories/RUSTSEC-2026-0459.html"
         # Same blob SHA within 6h hits cache with zero extra requests.
         calls.clear()
         again = await auditor.scan("frames", shas, {"server-rs/Cargo.lock": CARGO_LOCK})
-        assert len(again) == 2 and calls == []
+        assert again.status == "ok" and len(again.alerts) == 2 and calls == []
+
+
+@pytest.mark.asyncio
+async def test_osv_503_reports_failed_and_retries_next_poll():
+    calls = 0
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(503)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        auditor = LockAuditor(client, clock=lambda: 1000.0)
+        shas = (("server-rs/Cargo.lock", "blob1"),)
+        res = await auditor.scan("frames", shas, {"server-rs/Cargo.lock": CARGO_LOCK})
+        assert res.status == "failed" and res.error and res.alerts == []
+        assert auditor.needs_scan("frames", shas) is True
+        await auditor.scan("frames", shas, {"server-rs/Cargo.lock": CARGO_LOCK})
+        assert calls == 2
+
+
+@pytest.mark.asyncio
+async def test_vuln_detail_failure_keeps_unrated_fallback_and_retries():
+    fail_detail = [True]
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        url = str(req.url)
+        if url == OSV_BATCH:
+            return httpx.Response(200, json={"results": [
+                {"vulns": [{"id": "RUSTSEC-2026-0459"}]},
+                {"vulns": []},
+                {"vulns": []},
+            ]})
+        if fail_detail[0]:
+            return httpx.Response(503)
+        return httpx.Response(200, json={
+            "id": "RUSTSEC-2026-0459",
+            "summary": "SQLite flaw",
+            "aliases": ["CVE-2026-119375"],
+            "references": [{"url": "https://rustsec.org/advisories/RUSTSEC-2026-0459.html"}],
+            "affected": [{"database_specific": {"informational": None}}],
+        })
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        auditor = LockAuditor(client, clock=lambda: 1000.0,
+                              score_lookup=lambda c: 6.8 if c == "CVE-2026-119375" else None)
+        shas = (("server-rs/Cargo.lock", "blob1"),)
+        res = await auditor.scan("frames", shas, {"server-rs/Cargo.lock": CARGO_LOCK})
+        assert res.status == "incomplete" and "details" in res.error
+        assert len(res.alerts) == 1
+        assert res.alerts[0]["id"] == "RUSTSEC-2026-0459"
+        assert res.alerts[0]["severity"] == "unrated"
+        assert auditor.needs_scan("frames", shas) is True
+        # Once OSV recovers, next poll completes and caches cleanly.
+        fail_detail[0] = False
+        res2 = await auditor.scan("frames", shas, {"server-rs/Cargo.lock": CARGO_LOCK})
+        assert res2.status == "ok" and res2.alerts[0]["severity"] == "medium"
+        assert auditor.needs_scan("frames", shas) is False
+
+
+@pytest.mark.asyncio
+async def test_unreadable_malformed_oversized_and_truncated_lockfiles_retry(monkeypatch):
+    def handler(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content)
+        return httpx.Response(200, json={"results": [{"vulns": []} for _ in body["queries"]]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        auditor = LockAuditor(client, clock=lambda: 1000.0)
+        # Unreadable lockfile
+        shas = (("Cargo.lock", "s1"),)
+        r1 = await auditor.scan("a", shas, {"Cargo.lock": None})
+        assert r1.status == "failed" and "could not be read" in r1.error
+        assert auditor.needs_scan("a", shas) is True
+        # Malformed TOML
+        r2 = await auditor.scan("b", shas, {"Cargo.lock": "not = [valid"})
+        assert r2.status == "failed" and "malformed" in r2.error
+        assert auditor.needs_scan("b", shas) is True
+        # Oversized lockfile
+        monkeypatch.setattr(lockaudit, "MAX_LOCKFILE_BYTES", 20)
+        r3 = await auditor.scan("c", shas, {"Cargo.lock": CARGO_LOCK})
+        assert r3.status == "failed" and "size limit" in r3.error
+        assert auditor.needs_scan("c", shas) is True
+        # Truncated at package limit
+        monkeypatch.setattr(lockaudit, "MAX_LOCKFILE_BYTES", 2_000_000)
+        monkeypatch.setattr(lockaudit, "MAX_PACKAGES_PER_FILE", 2)
+        r4 = await auditor.scan("d", shas, {"Cargo.lock": CARGO_LOCK})
+        assert r4.status == "incomplete" and "package limit" in r4.error
+        assert auditor.needs_scan("d", shas) is True
+
+
+@pytest.mark.asyncio
+async def test_querybatch_follows_next_page_token():
+    reqs = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        url = str(req.url)
+        if url == OSV_BATCH:
+            body = json.loads(req.content)
+            reqs.append(body)
+            if len(reqs) == 1:
+                return httpx.Response(200, json={"results": [
+                    {"vulns": [{"id": "RUSTSEC-2026-0001"}], "next_page_token": "tok2"},
+                    {"vulns": []},
+                    {"vulns": []},
+                ]})
+            assert body["queries"] == [{
+                "package": {"name": "libsqlite3-sys", "ecosystem": "crates.io"},
+                "version": "0.30.1", "page_token": "tok2",
+            }]
+            return httpx.Response(200, json={"results": [
+                {"vulns": [{"id": "RUSTSEC-2026-0002"}]},
+            ]})
+        vid = url.rsplit("/", 1)[-1]
+        return httpx.Response(200, json={
+            "id": vid, "summary": f"summary {vid}",
+            "affected": [{"database_specific": {"informational": None}}],
+        })
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        auditor = LockAuditor(client, clock=lambda: 1000.0)
+        shas = (("server-rs/Cargo.lock", "blob1"),)
+        res = await auditor.scan("frames", shas, {"server-rs/Cargo.lock": CARGO_LOCK})
+        assert res.status == "ok"
+        assert {a["id"] for a in res.alerts} == {"RUSTSEC-2026-0001", "RUSTSEC-2026-0002"}
 
 
 def test_merge_alerts_deduplicates_by_cve_and_ghsa():

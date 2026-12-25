@@ -296,7 +296,7 @@ class Poller:
         missing_dep: list[dict] = []
         compiled_lockfiles = False
         lock_alerts: list[dict] = []
-        lockfiles_audited = False
+        lockfile_audit = {"status": "none", "error": ""}
         if tree:
             blobs = [(x["path"], x.get("sha", "")) for x in tree.get("tree") or []
                      if x.get("type") == "blob"]
@@ -318,15 +318,15 @@ class Poller:
             if self.auditor is not None and locks:
                 shas = tuple(locks)
                 if self.auditor.needs_scan(t.name, shas):
-                    texts: dict[str, str] = {}
+                    texts: dict[str, str | None] = {}
                     for p, sha in locks:
-                        raw = await self._read_blob(base, p, sha, t.branch)
-                        if raw is not None:
-                            texts[p] = raw
-                    lock_alerts = await self.auditor.scan(t.name, shas, texts)
+                        texts[p] = await self._read_blob(base, p, sha, t.branch)
+                    res = await self.auditor.scan(t.name, shas, texts)
+                    lock_alerts = res.alerts
+                    lockfile_audit = res.summary()
                 else:
                     lock_alerts = self.auditor.cached_alerts(t.name)
-                lockfiles_audited = True
+                    lockfile_audit = {"status": "ok", "error": ""}
         now = self.clock()
         merged = [p for p in closed if p["merged_at"] and now - ts(p["merged_at"]) < MERGED_WINDOW]
         for p in merged:
@@ -369,17 +369,22 @@ class Poller:
             "dependabot": dependabot_runs((dyn or {}).get("workflow_runs", [])),
             "missing_dependabot": missing_dep,
             "compiled_lockfiles": compiled_lockfiles,
-            "lockfiles_audited": lockfiles_audited,
+            "lockfiles_audited": lockfile_audit["status"] == "ok",
+            "lockfile_audit": lockfile_audit,
             "pipeline": pipe,
             "owner": t.owner, "repo": repo.name,
         }
 
     async def _read_blob(self, base: str, path: str, sha: str, branch: str) -> str | None:
         f = await self._get(f"{base}/contents/{quote(path, safe='/')}", ref=branch)
+        if f and (f.get("size") or 0) > lockaudit.MAX_LOCKFILE_BYTES:
+            return None
         if f and f.get("content") and f.get("encoding") == "base64":
             return base64.b64decode(f["content"]).decode(errors="replace")
         if sha and (f is None or (f.get("size") or 0) <= lockaudit.MAX_LOCKFILE_BYTES):
             blob = await self._get(f"{base}/git/blobs/{quote(sha, safe='')}")
+            if blob and (blob.get("size") or 0) > lockaudit.MAX_LOCKFILE_BYTES:
+                return None
             if blob and blob.get("content") and blob.get("encoding") == "base64":
                 return base64.b64decode(blob["content"]).decode(errors="replace")
         return None
@@ -628,15 +633,24 @@ def track(state: dict, check: dict | None, beats: dict[str, dict], now: float,
         if built == "running":
             add("built", "running", f"Building {main['sha']}", main["url"], main["started_at"])
         elif built == "success":
+            la = state.get("lockfile_audit") or {}
+            la_status = la.get("status") or ("ok" if state.get("lockfiles_audited") else "none")
             if main.get("audit") == "success" and main["trivy"] == "success":
                 scan = "Trivy & lockfile audit clean"
             elif main["trivy"] == "success" and state.get("compiled_lockfiles"):
-                scan = ("Trivy OS clean; lockfiles audited by Argus"
-                        if state.get("lockfiles_audited")
-                        else "Trivy OS only (lockfiles not scanned)")
+                if la_status == "ok":
+                    scan = "Trivy OS clean; lockfiles audited by Argus"
+                elif la_status == "failed":
+                    scan = "Trivy OS clean; lockfile audit failed"
+                elif la_status == "incomplete":
+                    scan = "Trivy OS clean; lockfile audit incomplete"
+                else:
+                    scan = "Trivy OS only (lockfiles not scanned)"
             else:
                 scan = {"success": "Trivy clean", None: "no Trivy step"}.get(
                     main["trivy"], f"Trivy {main['trivy']}")
+                if la_status in ("failed", "incomplete"):
+                    scan = f"{scan}; lockfile audit {la_status}"
             add("built", "done", f"sha-{main['sha']}, {scan}", main["url"], main["updated_at"])
         else:
             add("built", "failed", f"Failed at {main['failed_step'] or 'an unknown step'}",

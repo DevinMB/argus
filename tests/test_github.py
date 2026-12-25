@@ -514,6 +514,15 @@ def test_track_flags_uncovered_dependabot_and_honest_compiled_scan():
     assert "cargo (/server-rs)" in steps["updates"]["detail"]
     assert "lockfiles not scanned" in steps["built"]["detail"]
 
-    s2 = state(compiled_lockfiles=True, lockfiles_audited=True)
+    s2 = state(compiled_lockfiles=True, lockfile_audit={"status": "ok", "error": ""})
     steps2 = {x["key"]: x for x in track(s2, UP, FRESH, NOW)}
     assert "audited by Argus" in steps2["built"]["detail"]
+
+    s3 = state(compiled_lockfiles=True, lockfile_audit={"status": "failed", "error": "OSV 503"})
+    steps3 = {x["key"]: x for x in track(s3, UP, FRESH, NOW)}
+    assert "lockfile audit failed" in steps3["built"]["detail"]
+
+    s4 = state(compiled_lockfiles=True,
+               lockfile_audit={"status": "incomplete", "error": "truncated"})
+    steps4 = {x["key"]: x for x in track(s4, UP, FRESH, NOW)}
+    assert "lockfile audit incomplete" in steps4["built"]["detail"]
