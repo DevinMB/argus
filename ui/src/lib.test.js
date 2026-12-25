@@ -167,6 +167,9 @@ describe("life cycle", () => {
     expect(lifecycle(repo({ track: live })).deployedAt).toBe(123);
     const dep = lifecycle(repo({ track: swap("updates", "failed", "Dependabot's last look failed: pip") }));
     expect(dep).toMatchObject({ label: "Dependabot failing", you: true, column: "testing" });
+    const uncovered = lifecycle(repo({ missing_dependabot: [{ ecosystem: "cargo", directory: "/server-rs" }] }));
+    expect(uncovered).toMatchObject({ label: "Not fully watched", you: true, tone: "failing" });
+    expect(uncovered.sentence).toContain("cargo (/server-rs)");
   });
   it("leads the page with one sentence", () => {
     const up = { you: false, tone: "up" };

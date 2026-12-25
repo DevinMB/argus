@@ -52,8 +52,8 @@ def test_a_fresh_repo_gets_one_job_per_dockerfile_and_a_weekly_cache():
     assert ci.startswith(pipeline.MARK + f"{pipeline.VERSION})")
     doc = yaml.safe_load(ci)
     assert set(doc["jobs"]) == {"backend", "backend-push", "frontend", "frontend-push",
-                                "gate", "retry"}
-    assert doc["jobs"]["gate"]["needs"] == ["backend", "frontend"]
+                                "audit", "gate", "retry"}
+    assert doc["jobs"]["gate"]["needs"] == ["backend", "frontend", "audit"]
     assert doc[True]["push"]["branches"] == ["trunk"]
     build = next(s for s in doc["jobs"]["backend"]["steps"] if s.get("name") == "Build")
     assert build["with"]["cache-from"] == "type=gha,scope=backend-${{ steps.week.outputs.week }}"
@@ -326,7 +326,7 @@ def test_a_failed_update_built_on_an_older_main_tries_once_more():
     p = pipeline.plan("ann", "shop", "main", PATHS, TEXTS, None, False)
     doc = yaml.safe_load(p.files[".github/workflows/ci.yml"])
     retry, gate = doc["jobs"]["retry"], doc["jobs"]["gate"]
-    assert retry["needs"] == gate["needs"] == ["backend", "frontend"]
+    assert retry["needs"] == gate["needs"] == ["backend", "frontend", "audit"]
     assert retry["if"].startswith("failure() && github.event_name == 'pull_request'")
     assert "dependabot[bot]" in retry["if"]
     assert "startsWith(github.ref_name, 'dependabot/')" in gate["if"]
@@ -345,6 +345,10 @@ def test_a_failed_update_built_on_an_older_main_tries_once_more():
     ("", "Update certifi requirement from >=2026.10.23 to >=2026.11.20", "minor", "0"),
     ("", "Bump recharts from 2.15.4 to 3.11.0 in /frontend", "major", "0"),
     ("", "Bump pre from 0.2.1 to 0.3.0", "major", "0"),
+    ("version-update:semver-minor",
+     "Bump rusqlite from 0.32.1 to 0.41.0 in /server-rs", "major", "0"),
+    ("version-update:semver-patch",
+     "Bump rusqlite from 0.32.1 to 0.32.2 in /server-rs", "patch", "0"),
     ("", "Bump foo from 1.2.3 to 1.2.4", "patch", "0"),
     ("", "Bump zookeeper from 3.6 to 3.6.4", "patch", "0"),
     ("version-update:semver-minor\nversion-update:semver-patch",
@@ -371,3 +375,28 @@ def test_the_gate_reads_the_kind_of_update_as_fetch_metadata_does(
            "FAKE_COMMITS": commits, "FAKE_TITLE": title, "FAKE_OTHER": other}
     subprocess.run(["bash", "-c", script], env=env, check=True, capture_output=True)
     assert f"kind={kind}\n" in out.read_text() and "pr=7\n" in out.read_text()
+
+
+def test_rust_ecosystem_dependabot_normalization_and_lockfile_audit():
+    paths = ["Dockerfile", "server-rs/Cargo.toml", "server-rs/Cargo.lock"]
+    texts = {"Dockerfile": "FROM rust:1\nHEALTHCHECK CMD true\n"}
+    p = pipeline.plan("ann", "frames", "main", paths, texts, None, False)
+    dep = yaml.safe_load(p.files[".github/dependabot.yml"])
+    ecos = {(u["package-ecosystem"], u["directory"]) for u in dep["updates"]}
+    assert ("cargo", "/server-rs") in ecos
+    assert ("docker", "/") in ecos
+    assert ("docker", "/.") not in ecos
+    ci = yaml.safe_load(p.files[".github/workflows/ci.yml"])
+    assert "audit" in ci["jobs"]
+    assert "schedule" in ci[True]
+    assert ci["jobs"]["audit"]["steps"][1]["with"]["scan-type"] == "fs"
+    assert "audit" in ci["jobs"]["gate"]["needs"]
+    # Hand-written dependabot.yml missing cargo is flagged in missing_dependabot and notes.
+    old_dep = "version: 2\nupdates:\n  - package-ecosystem: docker\n    directory: /\n"
+    assert pipeline.missing_dependabot(paths, old_dep) == [
+        {"ecosystem": "cargo", "directory": "/server-rs"}]
+    p2 = pipeline.plan("ann", "frames", "main", paths, texts, None, True, None, old_dep)
+    assert any("cargo (/server-rs)" in n for n in p2.notes)
+    # Multi-directory syntax (`directories:`) is respected too.
+    multi = "version: 2\nupdates:\n  - package-ecosystem: cargo\n    directories: [/server-rs]\n"
+    assert pipeline.missing_dependabot(paths, multi) == []

@@ -462,6 +462,7 @@ button { font: inherit; color: inherit; }
 .ci-running { border-color: rgb(255 225 74 / 0.6); color: var(--accent); }
 .ci-success { color: var(--up); }
 .sev-medium { color: var(--failing); }
+.sev-low, .sev-unrated { color: var(--muted); }
 
 .recent { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); font-size: 13px; }
 .recent li {

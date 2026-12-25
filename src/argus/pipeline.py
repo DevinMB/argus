@@ -35,6 +35,11 @@ smoke and Trivy pass, so no step that executes pull-request code holds
 packages:write. Smoke containers drop Linux capabilities and forbid privilege
 escalation. The merge gate verifies every commit on the pull request, pins
 merges to the tested head commit, and treats 0.x minor bumps as major.
+Version 6 (2026-12-25): adds Rust (cargo) support, fixes 0.x minor bumps in
+the merge gate even when Dependabot labels them semver-minor, adds a lockfile
+audit job (trivy fs on PRs, pushes and a weekly Monday schedule) so compiled
+binaries like Rust and Go are scanned directly from their lockfiles, and
+normalizes root Docker directories cleanly in dependabot.yml.
 """
 
 from __future__ import annotations
@@ -47,7 +52,7 @@ from dataclasses import dataclass, field
 
 import yaml
 
-VERSION = 5
+VERSION = 6
 MARK = "# Made by Argus (pipeline "  # the first line; Argus offers updates while it stays
 LABEL = "waits-for-you"
 SKIP_DIRS = {"node_modules", "vendor", "test", "tests", "examples", "example", ".devcontainer",
@@ -194,7 +199,7 @@ def carry_over_argus(ci: str) -> list[Image]:
     jobs_map = doc.get("jobs") or {}
     out = []
     for job, spec in jobs_map.items():
-        if job in ("gate", "retry") or str(job).endswith("-push") or not isinstance(spec, dict):
+        if job in ("gate", "retry", "audit") or str(job).endswith("-push") or not isinstance(spec, dict):
             continue
         steps = [st for st in spec.get("steps") or [] if isinstance(st, dict)]
         named = {str(st.get("name", "")).split(" ")[0]: st for st in steps}
@@ -231,6 +236,7 @@ def _job(i: Image, default: str) -> str:
     build_args = _safe_build_args(i.build_args)
     lines = [
         f"  {i.job}:",
+        "    if: github.event_name != 'schedule'",
         "    runs-on: ubuntu-24.04",
         "    permissions:",
         "      contents: read",
@@ -314,7 +320,7 @@ def _job(i: Image, default: str) -> str:
         "",
         f"  {i.job}-push:",
         f"    needs: [{i.job}]",
-        f"    if: github.ref == 'refs/heads/{branch}' && github.event_name != 'pull_request'",
+        f"    if: github.ref == 'refs/heads/{branch}' && github.event_name != 'pull_request' && github.event_name != 'schedule'",
         "    runs-on: ubuntu-24.04",
         "    permissions:",
         "      contents: read",
@@ -355,11 +361,35 @@ def _job(i: Image, default: str) -> str:
     return "\n".join(lines)
 
 
-def render_ci(images: list[Image], default: str) -> str:
+def _audit_job() -> str:
+    return "\n".join([
+        "  audit:",
+        "    runs-on: ubuntu-24.04",
+        "    permissions:",
+        "      contents: read",
+        "    steps:",
+        f"      - uses: {CHECKOUT}",
+        "        with:",
+        "          persist-credentials: false",
+        "",
+        "      - name: Audit lockfiles (fixable HIGH and CRITICAL)",
+        f"        uses: {TRIVY}",
+        "        with:",
+        "          scan-type: fs",
+        "          scan-ref: .",
+        "          scanners: vuln",
+        "          severity: HIGH,CRITICAL",
+        "          ignore-unfixed: true",
+        "          exit-code: \"1\"",
+    ])
+
+
+def render_ci(images: list[Image], default: str, audit: bool = False) -> str:
     safe_default = _safe_branch(default) or "main"
     branches = sorted({safe_default} | {_safe_branch(i.branch) for i in images if _safe_branch(i.branch)},
                       key=lambda b: (b != safe_default, b))
     names = ", ".join(i.image.rsplit("/", 1)[-1] for i in images)
+    sched = "\n  schedule:\n    - cron: '17 6 * * 1'" if audit else ""
     head = f"""{MARK}{VERSION}). Argus opened this as a pull request; edit it as
 # you like. Argus offers updates to it while this first line stays.
 #
@@ -368,7 +398,7 @@ def render_ci(images: list[Image], default: str) -> str:
 #                   for its HEALTHCHECK, scan it with Trivy (fixable HIGH and
 #                   CRITICAL fail the build)
 #   Dependabot PRs  once every image passes: patch and minor updates merge,
-#                   majors get the {LABEL} label and wait for you
+#                   majors (and 0.x minor bumps) get the {LABEL} label and wait for you
 #   {safe_default:<15} the same checks, then each image goes to GHCR as sha-<7 chars>
 #
 # Values reach shell steps through env, never by ${{{{ }}}} inside a script.
@@ -378,7 +408,7 @@ name: ci
 on:
   pull_request:
   push:
-    branches: [{", ".join(_q(b) for b in branches)}]
+    branches: [{", ".join(_q(b) for b in branches)}]{sched}
   workflow_dispatch:
 
 # Each job asks for what it needs: build/test jobs hold contents:read only,
@@ -389,8 +419,13 @@ permissions:
 
 jobs:
 """
-    jobs = "\n\n".join(_job(i, safe_default) for i in images)
-    needs = ", ".join(i.job for i in images)
+    job_blocks = [_job(i, safe_default) for i in images]
+    need_list = [i.job for i in images]
+    if audit:
+        job_blocks.append(_audit_job())
+        need_list.append("audit")
+    jobs = "\n\n".join(job_blocks)
+    needs = ", ".join(need_list)
     find = """          set -eu
           # The update's kind, from Dependabot's own commits (the lines fetch-metadata
           # reads): the largest change across every package it bumps.
@@ -407,24 +442,29 @@ jobs:
             echo "kind=" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          types=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$pr/commits" \\
-            --jq '.[] | select(.author.login == "dependabot[bot]") | .commit.message' \\
-            | grep -o 'version-update:semver-[a-z]*' || true)
+          msgs=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$pr/commits" \\
+            --jq '.[] | select(.author.login == "dependabot[bot]") | .commit.message')
+          types=$(printf '%s\\n' "$msgs" | grep -o 'version-update:semver-[a-z]*' || true)
           kind=
           case $types in *major*) kind=major ;; *minor*) kind=minor ;; *patch*) kind=patch ;; esac
-          if [ -z "$kind" ]; then
-            # A requirement update ("from >=1.2.0 to >=1.3.0") names no kind: compare
-            # the versions in its title, as fetch-metadata does.
+          # Check bumped version pairs in the PR title and commits too:
+          # - fills in kind when Dependabot omits a semver trailer (requirement updates)
+          # - upgrades 0.x -> 0.y minor bumps to major (breaking in semver/Cargo) even
+          #   when Dependabot labelled them semver-minor.
+          if [ "$kind" != major ]; then
             title=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$pr" --jq .title)
-            pair=$(printf '%s\\n' "$title" | sed -nE 's/.* from [^0-9]*([0-9][0-9.]*)[^ ]* to [^0-9]*([0-9][0-9.]*).*/\\1 \\2/p')
-            if [ -n "$pair" ]; then
-              from=${pair% *} to=${pair#* }
-              part() { v=$1.0.0; v=${v#*.}; echo "${v%%.*}"; }  # the minor of 1.2.3 is 2
-              if [ "${from%%.*}" != "${to%%.*}" ]; then kind=major
-              elif [ "${from%%.*}" = 0 ] && [ "$(part "$from")" != "$(part "$to")" ]; then kind=major
-              elif [ "$(part "$from")" != "$(part "$to")" ]; then kind=minor
-              else kind=patch; fi
-            fi
+            pairs=$(printf '%s\\n%s\\n' "$title" "$msgs" \\
+              | sed -nE 's/.* from [^0-9]*([0-9][0-9.]*)[^ ]* to [^0-9]*([0-9][0-9.]*).*/\\1 \\2/p')
+            part() { v=$1.0.0; v=${v#*.}; echo "${v%%.*}"; }  # the minor of 1.2.3 is 2
+            while read -r from to; do
+              [ -n "$from" ] || continue
+              if [ "${from%%.*}" != "${to%%.*}" ]; then kind=major; break
+              elif [ "${from%%.*}" = 0 ] && [ "$(part "$from")" != "$(part "$to")" ]; then kind=major; break
+              elif [ -z "$kind" ] && [ "$(part "$from")" != "$(part "$to")" ]; then kind=minor
+              elif [ -z "$kind" ]; then kind=patch; fi
+            done <<EOF
+          $pairs
+          EOF
           fi
           echo "pr=$pr" >> "$GITHUB_OUTPUT"
           echo "kind=$kind" >> "$GITHUB_OUTPUT"
@@ -541,27 +581,107 @@ jobs:
 
 
 COOLDOWN = ["    cooldown:", "      default-days: 7"]
+MANIFESTS = {
+    "requirements.txt": "pip",
+    "pyproject.toml": "pip",
+    "package.json": "npm",
+    "package-lock.json": "npm",
+    "go.mod": "gomod",
+    "go.sum": "gomod",
+    "Cargo.toml": "cargo",
+    "Cargo.lock": "cargo",
+}
+LOCKFILE_NAMES = {"Cargo.lock", "package-lock.json", "go.sum", "requirements.txt", "pyproject.toml"}
+COMPILED_LOCKFILES = {"Cargo.lock", "go.sum"}
+
+
+def _norm_dir(d: str) -> str:
+    """Normalize a Dependabot directory path so root is always '/'."""
+    clean = posixpath.normpath("/" + (d or "").strip().lstrip("/"))
+    return "/" if clean in ("/", "/.") else clean.rstrip("/")
+
+
+def has_lockfiles(paths: list[str]) -> bool:
+    return any(
+        (parts := p.split("/"))[-1] in LOCKFILE_NAMES and not (SKIP_DIRS & set(parts[:-1]))
+        for p in paths
+    )
+
+
+def has_compiled_lockfiles(paths: list[str]) -> bool:
+    return any(
+        (parts := p.split("/"))[-1] in COMPILED_LOCKFILES and not (SKIP_DIRS & set(parts[:-1]))
+        for p in paths
+    )
+
+
+def detect_ecosystems(paths: list[str]) -> set[tuple[str, str]]:
+    """Package ecosystems present in a repo: (ecosystem, normalized_dir).
+    Go modules are only counted when go.sum exists (zero-dependency Go modules
+    have nothing for Dependabot gomod to update)."""
+    out: set[tuple[str, str]] = set()
+    watch = {
+        "Cargo.lock": "cargo",
+        "Cargo.toml": "cargo",
+        "package-lock.json": "npm",
+        "package.json": "npm",
+        "go.sum": "gomod",
+        "requirements.txt": "pip",
+        "pyproject.toml": "pip",
+    }
+    for p in paths:
+        parts = p.split("/")
+        if parts[-1] in watch and not (SKIP_DIRS & set(parts[:-1])):
+            out.add((watch[parts[-1]], _norm_dir("/".join(parts[:-1]))))
+    return out
+
+
+def missing_dependabot(paths: list[str], dependabot_text: str | None) -> list[dict]:
+    """Ecosystems present in the repo that .github/dependabot.yml does not cover."""
+    needed = detect_ecosystems(paths)
+    if not needed:
+        return []
+    covered: set[tuple[str, str]] = set()
+    if dependabot_text:
+        try:
+            doc = yaml.safe_load(dependabot_text) or {}
+        except yaml.YAMLError:
+            doc = {}
+        for u in doc.get("updates") or []:
+            if not isinstance(u, dict):
+                continue
+            eco = str(u.get("package-ecosystem") or "").strip().lower()
+            if not eco:
+                continue
+            dirs = u.get("directories")
+            if isinstance(dirs, list):
+                for d in dirs:
+                    if isinstance(d, str):
+                        covered.add((eco, _norm_dir(d)))
+            elif isinstance(u.get("directory"), str):
+                covered.add((eco, _norm_dir(u["directory"])))
+    missing = sorted(needed - covered)
+    return [{"ecosystem": eco, "directory": d} for eco, d in missing]
 
 
 def render_dependabot(images: list[Image], paths: list[str]) -> str:
     """Weekly updates for each image's base, the app's packages and the actions."""
-    found: dict[str, set[str]] = {"docker": set(), "pip": set(), "npm": set(), "gomod": set()}
+    found: dict[str, set[str]] = {
+        "docker": set(), "pip": set(), "npm": set(), "gomod": set(), "cargo": set(),
+    }
     for i in images:
-        found["docker"].add("/" + posixpath.dirname(posixpath.join(i.context, i.dockerfile))
-                            .removeprefix("./").strip("/"))
-    manifests = {"requirements.txt": "pip", "pyproject.toml": "pip", "package.json": "npm",
-                 "go.mod": "gomod"}
+        found["docker"].add(_norm_dir(posixpath.dirname(posixpath.join(i.context, i.dockerfile))))
     for p in paths:
         parts = p.split("/")
-        if parts[-1] in manifests and not SKIP_DIRS & set(parts[:-1]):
-            found[manifests[parts[-1]]].add("/" + "/".join(parts[:-1]))
+        if parts[-1] in MANIFESTS and not (SKIP_DIRS & set(parts[:-1])):
+            found[MANIFESTS[parts[-1]]].add(_norm_dir("/".join(parts[:-1])))
     lines = [f"{MARK}{VERSION}): weekly updates; the pipeline merges patch and minor.",
              "# A new release waits 7 days first, the time a hijacked package usually takes",
              "# to be found and pulled. Security updates do not wait.",
              "version: 2", "updates:"]
-    for eco in ("docker", "pip", "npm", "gomod"):
+    for eco in ("docker", "pip", "npm", "gomod", "cargo"):
         for d in sorted(found[eco]):
-            lines += [f"  - package-ecosystem: {eco}", f"    directory: {_q(d.rstrip('/') or '/')}",
+            lines += [f"  - package-ecosystem: {eco}", f"    directory: {_q(d)}",
                       "    schedule:", "      interval: weekly", *COOLDOWN]
     lines += ["  - package-ecosystem: github-actions", "    directory: \"/\"",
               "    schedule:", "      interval: weekly", *COOLDOWN]
@@ -600,10 +720,15 @@ def plan(owner: str, repo: str, default: str, paths: list[str], texts: dict[str,
     for i in images:
         if i.branch == default:
             i.branch = ""
-    p.files[".github/workflows/ci.yml"] = render_ci(images, default)
+    p.files[".github/workflows/ci.yml"] = render_ci(images, default, audit=has_lockfiles(paths))
     if not has_dependabot or (dependabot or "").startswith(MARK):
         p.files[".github/dependabot.yml"] = render_dependabot(images, paths)
     else:
+        missing = missing_dependabot(paths, dependabot)
+        if missing:
+            gaps = ", ".join(f"{m['ecosystem']} ({m['directory']})" for m in missing)
+            p.notes.append(f"Its .github/dependabot.yml does not cover: {gaps}. "
+                           "Add entries for them so Dependabot watches those lockfiles.")
         p.notes.append("Its .github/dependabot.yml stays as it is. Consider adding "
                        "\"cooldown: {default-days: 7}\" to each entry, so a new release "
                        "waits a week before it is offered.")
@@ -628,7 +753,7 @@ def pr_body(p: Plan) -> str:
                       for i in p.images)
     notes = "\n".join(f"- {n}" for n in p.notes)
     update = ("" if p.kind != "argus" else f"""
-**New in version {VERSION}:** image pushes run in a separate job after build, tests, smoke and Trivy pass, so no step running pull-request code holds `packages: write`. Smoke containers drop Linux capabilities and forbid privilege escalation, and the merge gate checks commit authorship, pins merges to the tested head commit, and treats `0.x` minor bumps as major.
+**New in version {VERSION}:** adds Rust (`cargo`) support, runs a weekly and per-PR lockfile audit (`trivy fs`) so compiled Rust/Go binaries are scanned directly from their lockfiles, and makes the merge gate hold `0.x` minor updates even when Dependabot labels them `semver-minor`.
 """)
     return f"""Argus opened this from its Updates page.
 {update}
