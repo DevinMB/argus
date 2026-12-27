@@ -50,8 +50,22 @@ CREATE TABLE IF NOT EXISTS pauses (
     name TEXT PRIMARY KEY, reason TEXT NOT NULL, since REAL NOT NULL,
     until TEXT NOT NULL, seen_down INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS alert_mutes (
+    repo TEXT NOT NULL,
+    alert_id TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    muted_at REAL NOT NULL,
+    until REAL,
+    muted_severity TEXT NOT NULL DEFAULT '',
+    last_seen REAL NOT NULL,
+    PRIMARY KEY (repo, alert_id)
+);
 """
 PAUSE_UNTIL = ("up", "resumed")  # back up after being down, or only by hand
+MUTE_MODES = ("until_fix", "for_30d", "until_unmuted")
+MUTE_FOR_30D = 30 * 86400
+MUTE_PRUNE_AGE = 30 * 86400
 
 
 @dataclass(frozen=True)
@@ -168,6 +182,73 @@ class Store:
             self.db.execute("DELETE FROM pauses WHERE name = ?", (name,))
             self._note(name, now, "paused", self.get(name).status, "resumed")
         return True
+
+    # --- alert mutes ---
+
+    def alert_mutes(self, repo: str | None = None) -> list[dict]:
+        if repo is None:
+            rows = self.db.execute("SELECT * FROM alert_mutes ORDER BY muted_at DESC")
+        else:
+            rows = self.db.execute(
+                "SELECT * FROM alert_mutes WHERE LOWER(repo) = LOWER(?) ORDER BY muted_at DESC",
+                (repo,),
+            )
+        return [dict(r) for r in rows]
+
+    def mute_alert(self, repo: str, alert_id: str, mode: str, note: str, now: float,
+                   muted_severity: str = "") -> dict:
+        """Mute one security advisory on a repo."""
+        assert mode in MUTE_MODES
+        until = now + MUTE_FOR_30D if mode == "for_30d" else None
+        with self.db:
+            self.db.execute(
+                "DELETE FROM alert_mutes WHERE LOWER(repo) = LOWER(?) AND alert_id = ?",
+                (repo, alert_id),
+            )
+            self.db.execute(
+                "INSERT INTO alert_mutes (repo, alert_id, mode, note, muted_at, until,"
+                " muted_severity, last_seen) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (repo, alert_id, mode, note, now, until, muted_severity, now),
+            )
+        row = self.db.execute(
+            "SELECT * FROM alert_mutes WHERE LOWER(repo) = LOWER(?) AND alert_id = ?",
+            (repo, alert_id),
+        ).fetchone()
+        return dict(row)
+
+    def unmute_alert(self, repo: str, alert_id: str) -> bool:
+        with self.db:
+            cur = self.db.execute(
+                "DELETE FROM alert_mutes WHERE LOWER(repo) = LOWER(?) AND alert_id = ?",
+                (repo, alert_id),
+            )
+        return cur.rowcount > 0
+
+    def touch_alert_mutes(self, repo: str, seen_ids: set[str], now: float) -> None:
+        """Update last_seen for every muted advisory still open in a successful poll."""
+        if not seen_ids:
+            return
+        with self.db:
+            self.db.executemany(
+                "UPDATE alert_mutes SET last_seen = ?"
+                " WHERE LOWER(repo) = LOWER(?) AND alert_id = ?",
+                [(now, repo, aid) for aid in seen_ids],
+            )
+
+    def prune_alert_mutes(self, now: float, repo: str | None = None,
+                          max_age: float = MUTE_PRUNE_AGE) -> int:
+        """Remove alert mutes whose advisory has been absent for longer than max_age."""
+        with self.db:
+            if repo is None:
+                cur = self.db.execute(
+                    "DELETE FROM alert_mutes WHERE ? - last_seen > ?", (now, max_age)
+                )
+            else:
+                cur = self.db.execute(
+                    "DELETE FROM alert_mutes WHERE LOWER(repo) = LOWER(?) AND ? - last_seen > ?",
+                    (repo, now, max_age),
+                )
+        return cur.rowcount
 
     def transitions(self, name: str, limit: int = 50) -> list[dict]:
         rows = self.db.execute(

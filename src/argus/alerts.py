@@ -305,7 +305,10 @@ class Alerter:
             exploited = (lambda cve: cve in self.urgent.exploited) if self.urgent else (
                 lambda cve: False)
             for name, state in sorted(self.gh.repos.items()):
-                for f in stuck_fixes(state, exploited):
+                repo_key = (f"{state['owner']}/{state['repo']}"
+                            if state.get("owner") and state.get("repo") else name)
+                mutes = rt.store.alert_mutes(repo_key)
+                for f in stuck_fixes(state, exploited, mutes=mutes, now=now):
                     flaw = ("a flaw that is being exploited" if f["hot"] == "exploited"
                             else "a critical flaw")
                     how = ("is a major update, which Argus leaves to you"

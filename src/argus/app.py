@@ -155,6 +155,16 @@ class Pause(BaseModel):
     until: Literal["up", "resumed"] = "up"
 
 
+ALERT_ID = re.compile(r"^[A-Za-z0-9._-]{3,80}$")
+
+
+class AlertMute(BaseModel):
+    """Mute a security alert on a repo until a fix ships, for 30 days, or until unmuted."""
+    model_config = ConfigDict(extra="forbid")
+    mode: Literal["until_fix", "for_30d", "until_unmuted"]
+    note: str = Field("", max_length=2000)
+
+
 class NewPassword(BaseModel):
     model_config = ConfigDict(extra="forbid")
     current: str = Field(max_length=1024)
@@ -700,6 +710,28 @@ def create_app(runtime: Runtime | None = None, start_scheduler: bool = True,
         if poller is None:
             gh.auditor = lockaudit.LockAuditor(
                 client, clock=rt.clock, score_lookup=app.state.urgent.score)
+        if gh.on_poll is None:
+            def _on_github_poll(states: list[dict], now: float) -> None:
+                polled_repos: set[str] = set()
+                for st in states:
+                    owner, repo_name = st.get("owner"), st.get("repo")
+                    if not owner or not repo_name:
+                        continue
+                    repo_key = f"{owner}/{repo_name}"
+                    polled_repos.add(repo_key.lower())
+                    alerts = st.get("alerts")
+                    if alerts:
+                        seen_ids = {aid for a in alerts for aid in github.alert_identifiers(a)}
+                        rt.store.touch_alert_mutes(repo_key, seen_ids, now)
+                    la_status = (st.get("lockfile_audit") or {}).get("status", "none")
+                    if alerts is not None and la_status not in ("failed", "incomplete"):
+                        rt.store.prune_alert_mutes(now, repo=repo_key)
+                if polled_repos:
+                    for m in rt.store.alert_mutes():
+                        if m["repo"].lower() not in polled_repos:
+                            rt.store.prune_alert_mutes(now, repo=m["repo"])
+
+            gh.on_poll = _on_github_poll
         alerter.gh, alerter.urgent = gh, app.state.urgent
         app.state.images = Images(
             rt.store.db, client, rt.clock,
@@ -1916,6 +1948,8 @@ def create_app(runtime: Runtime | None = None, start_scheduler: bool = True,
         each = [(v["companion"], st) for v in views for st in v["stacks"]]
         status = {(h, st["path"]): st["status"] for h, st in each}
         why = {(h, st["path"]): st.get("detail") or "" for h, st in each}
+        exploited = lambda cve: cve in request.app.state.urgent.exploited  # noqa: E731
+        now = r.clock()
         out = []
         for t in gh.targets:
             if not t.configured and f"{t.owner}/{t.repo.name}" in hidden:
@@ -1923,6 +1957,12 @@ def create_app(runtime: Runtime | None = None, start_scheduler: bool = True,
             state = gh.repos.get(t.name)
             if state is None:
                 continue
+            repo_key = f"{t.owner}/{t.repo.name}"
+            open_alerts, muted_alerts = github.evaluate_alerts(
+                state.get("alerts"), state.get("updates"),
+                r.store.alert_mutes(repo_key), now, exploited,
+            )
+            enriched = {**state, "alerts": open_alerts, "muted_alerts": muted_alerts}
             placed = None
             if not t.repo.stack and not t.repo.deploy:
                 placed = [{**p, "status": {h: status.get((h, p["path"]), "pending")
@@ -1932,8 +1972,8 @@ def create_app(runtime: Runtime | None = None, start_scheduler: bool = True,
             # argus.yml's check:, else the one named after the repo.
             linked = t.repo.check or github.check_for(t.repo.name, r.config.checks)
             c = checks.get(linked)
-            out.append({**state, "check": linked or None, "track": github.track(
-                state, c and check_view(r, c), beats, r.clock(),
+            out.append({**enriched, "check": linked or None, "track": github.track(
+                enriched, c and check_view(r, c), beats, now,
                 s.get("deploy.repo") or stacks, t.repo.deploy, placed,
                 can_bump=s.has_secret(WRITE_TOKEN))})
         return out
@@ -1993,6 +2033,59 @@ def create_app(runtime: Runtime | None = None, start_scheduler: bool = True,
             "now": r.clock(),
             "repos": repo_views(request),
         }
+
+    def tracked_repo(request: Request, owner: str, repo: str) -> tuple[str, dict]:
+        gh = request.app.state.gh
+        for t in gh.targets:
+            if t.owner.lower() == owner.lower() and t.repo.name.lower() == repo.lower():
+                state = gh.repos.get(t.name)
+                if state is not None:
+                    return f"{t.owner}/{t.repo.name}", state
+        for state in gh.repos.values():
+            if (str(state.get("owner") or "").lower() == owner.lower()
+                    and str(state.get("repo") or "").lower() == repo.lower()):
+                return f"{state['owner']}/{state['repo']}", state
+        raise HTTPException(404, f"no tracked repo {owner}/{repo}")
+
+    def repo_view_for(request: Request, repo_key: str) -> dict | None:
+        return next(
+            (v for v in repo_views(request)
+             if f"{v.get('owner', '')}/{v.get('repo', '')}".lower() == repo_key.lower()),
+            None,
+        )
+
+    @app.put("/api/updates/{owner}/{repo}/alerts/{alert_id}/mute")
+    async def mute_alert(owner: str, repo: str, alert_id: str, body: AlertMute,
+                         request: Request, _: Admin) -> dict:
+        if not ALERT_ID.fullmatch(alert_id):
+            raise HTTPException(
+                422, "alert ID must be 3 to 80 letters, digits, dots, underscores or hyphens")
+        repo_key, state = tracked_repo(request, owner, repo)
+        current = next(
+            (a for a in (state.get("alerts") or []) if alert_id in github.alert_identifiers(a)),
+            None,
+        )
+        muted_severity = current.get("severity", "") if current else ""
+        r = rt(request)
+        r.store.mute_alert(
+            repo_key, alert_id, body.mode, body.note.strip()[:240], r.clock(),
+            muted_severity=muted_severity,
+        )
+        await request.app.state.alerter.evaluate()
+        view = repo_view_for(request, repo_key)
+        return view if view is not None else {"ok": True}
+
+    @app.delete("/api/updates/{owner}/{repo}/alerts/{alert_id}/mute")
+    async def unmute_alert(owner: str, repo: str, alert_id: str,
+                           request: Request, _: Admin) -> dict:
+        if not ALERT_ID.fullmatch(alert_id):
+            raise HTTPException(
+                422, "alert ID must be 3 to 80 letters, digits, dots, underscores or hyphens")
+        repo_key, _ = tracked_repo(request, owner, repo)
+        rt(request).store.unmute_alert(repo_key, alert_id)
+        await request.app.state.alerter.evaluate()
+        view = repo_view_for(request, repo_key)
+        return view if view is not None else {"ok": True}
 
     # The one write: a timer saying "I ran". Only configured names are accepted.
     # A timer that deploys an app adds ?version=<commit> for what runs now.

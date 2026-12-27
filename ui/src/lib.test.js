@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { acrossSites, attackVectorLabel, attention, backupLabel, failedUnits, filterHostTree, guestsNet, hostChecks, hostNeedsAction, hostsSummary, installHelp, guestHostName, hostSub, hostTree, overviewHeadline, overviewIssues, patchLabel, patchNowBlocker, bytes, diskTone, hostSentence, sortContainers, errorText, pagingSentence, watcherSentence, jobLine, took, ago, agoText, filterChecks, groupChecks, headline, isPublic, joinList, ringOrder, safeHashHref, safeHref, safeHttpHref, siteName, siteNote, summarize, jobResult, lifecycle, lifecycleHeadline, nextRun, recentMerges, scheduleDay, tidyTitle, httpText, endpoint, duplicates, placeOf, machineOf, advisoryUrl, cvss, hostStatus, hostTone, updatesScheduleNote, updatesSummary, updatesWaiting, pickedByDefault , companionsSummary, lastSeenOnly, guestTone, gazeAt, wanderGaze, GAZE_REACH } from "./lib.js";
+import { acrossSites, alertStatusChip, alertSummary, attackVectorLabel, attention, backupLabel, failedUnits, filterHostTree, guestsNet, hostChecks, hostNeedsAction, hostsSummary, installHelp, guestHostName, hostSub, hostTree, muteReturnLabel, overviewHeadline, overviewIssues, patchLabel, patchNowBlocker, returnedText, bytes, diskTone, hostSentence, sortContainers, errorText, pagingSentence, watcherSentence, jobLine, took, ago, agoText, filterChecks, groupChecks, headline, isPublic, joinList, ringOrder, safeHashHref, safeHref, safeHttpHref, siteName, siteNote, summarize, jobResult, lifecycle, lifecycleHeadline, nextRun, recentMerges, scheduleDay, tidyTitle, httpText, endpoint, duplicates, placeOf, machineOf, advisoryUrl, cvss, hostStatus, hostTone, updatesScheduleNote, updatesSummary, updatesWaiting, pickedByDefault , companionsSummary, lastSeenOnly, guestTone, gazeAt, wanderGaze, GAZE_REACH } from "./lib.js";
 
 const c = (name, status, extra = {}) => ({
   name, status, site: "B", group: "apps", target: `http://${name}/`, ...extra,
@@ -633,5 +633,67 @@ describe("the eye's gaze", () => {
       const { x, y } = wanderGaze(Math.random);
       expect((x / GAZE_REACH.x) ** 2 + (y / GAZE_REACH.y) ** 2).toBeLessThanOrEqual(1 + 1e-9);
     }
+  });
+});
+
+describe("Apps security alert helpers", () => {
+  it("reserves colored alert pills for actionable alerts and shows neutral unfixed pills otherwise", () => {
+    // Unfixed medium (atlas / pillow==13.0.0) -> neutral "1 unfixed"
+    expect(alertSummary([{ severity: "medium", fixed_in: null, actionable: false }])).toEqual({
+      kind: "unfixed", count: 1, severity: null, label: "1 unfixed",
+    });
+    // Actionable alerts -> colored "N alert(s)" using worst actionable severity
+    expect(alertSummary([
+      { severity: "high", fixed_in: null, actionable: false },
+      { severity: "medium", fixed_in: "13.1.0", actionable: true },
+    ])).toEqual({
+      kind: "actionable", count: 1, severity: "medium", label: "1 alert",
+    });
+    expect(alertSummary([
+      { severity: "critical", fixed_in: null, actionable: true },
+      { severity: "medium", fixed_in: "13.1.0", actionable: true },
+    ])).toEqual({
+      kind: "actionable", count: 2, severity: "critical", label: "2 alerts",
+    });
+    // Auto-merging PR already running for a fixed alert -> no chip
+    expect(alertSummary([{ severity: "medium", fixed_in: "13.1.0", actionable: false }])).toBeNull();
+    // All muted / none -> no chip
+    expect(alertSummary([])).toBeNull();
+  });
+
+  it("renders inline status chips for open PRs, fixed_in, and unfixed advisories", () => {
+    expect(alertStatusChip({ fixed_in: null, pr: null })).toEqual({
+      text: "no fix yet", className: "chip chip-unfixed", url: null,
+    });
+    expect(alertStatusChip({ fixed_in: "13.1.0", pr: null })).toEqual({
+      text: "fixed in 13.1.0", className: "chip", url: null,
+    });
+    expect(alertStatusChip({
+      fixed_in: "13.1.0",
+      pr: { number: 45, url: "https://github.com/o/r/pull/45", waits_for_you: false, ci: "running" },
+    })).toEqual({
+      text: "PR #45 running", className: "chip chip-link ci-running", url: "https://github.com/o/r/pull/45",
+    });
+    expect(alertStatusChip({
+      fixed_in: "13.1.0",
+      pr: { number: 45, url: "https://github.com/o/r/pull/45", waits_for_you: true, ci: "success" },
+    }).text).toBe("PR #45 waits for you");
+    expect(alertStatusChip({
+      fixed_in: "13.1.0",
+      pr: { number: 45, url: "https://github.com/o/r/pull/45", waits_for_you: false, ci: "failure" },
+    }).text).toBe("PR #45 failed CI");
+  });
+
+  it("formats mute return labels and returned banners cleanly", () => {
+    const now = 1_800_000_000;
+    expect(muteReturnLabel({ mode: "until_fix" }, now)).toBe("Returns when a fix ships");
+    expect(muteReturnLabel({ mode: "for_30d", until: now + 24 * 86400 }, now)).toBe("Returns in 24d");
+    expect(muteReturnLabel({ mode: "for_30d", until: now + 5 * 3600 }, now)).toBe("Returns in 5h");
+    expect(muteReturnLabel({ mode: "until_unmuted" }, now)).toBe("Until unmuted");
+
+    expect(returnedText({ reason: "fixed in 13.1.0", note: "atlas does not use ImageMath" }))
+      .toBe("Returned: fixed in 13.1.0. Your note: “atlas does not use ImageMath.”");
+    expect(returnedText({ reason: "30-day mute ended", note: "" }))
+      .toBe("Returned: 30-day mute ended.");
   });
 });

@@ -356,10 +356,16 @@ def test_track_deployed_by_its_own_timer():
 
 def test_track_says_when_dependabot_looked_and_what_is_open():
     dep = {"last_run": NOW - 86400, "failed": None, "url": None}
-    alert = {"severity": "high", "package": "x", "summary": "s", "created_at": NOW, "url": "a"}
+    alert = {"severity": "high", "package": "x", "summary": "s", "fixed_in": "1.2.3",
+             "created_at": NOW, "url": "a"}
     s = track(state(dependabot=dep, alerts=[alert]), UP, FRESH, NOW)[0]
     assert s["status"] == "done" and s["at"] == NOW - 86400
     assert "last looked" in s["detail"] and "1 open security alert" in s["detail"]
+    unfixed = {"severity": "medium", "package": "pillow", "summary": "s", "fixed_in": None,
+               "created_at": NOW, "url": "a"}
+    su = track(state(dependabot=dep, alerts=[unfixed]), UP, FRESH, NOW)[0]
+    assert "1 unfixed security alert" in su["detail"]
+    assert "open security alert" not in su["detail"]
     bad = {**dep, "failed": "pip in /backend - Update #1", "url": "https://x"}
     s = track(state(dependabot=bad), UP, FRESH, NOW)[0]
     assert s["status"] == "failed" and "pip in /backend" in s["detail"]
