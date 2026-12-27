@@ -3,8 +3,11 @@ import { send } from "../api.js";
 import Pipeline, { pipelineBehind } from "./Pipeline.jsx";
 import Track from "./Track.jsx";
 import {
-  STAGES, isAuto, agoText, lifecycle, lifecycleHeadline, recentMerges, safeHref, tidyTitle,
+  STAGES, isAuto, agoText, alertStatusChip, alertSummary, lifecycle, lifecycleHeadline,
+  muteReturnLabel, recentMerges, returnedText, safeHref, tidyTitle,
 } from "../lib.js";
+
+const ALERT_ID_RE = /^[A-Za-z0-9._-]{3,80}$/;
 
 const CI = { success: "passed", failure: "failed", running: "running", none: "no CI yet" };
 const GROUPS = [
@@ -154,15 +157,82 @@ function PipelineBehind({ repos, csrf }) {
   );
 }
 
+function StatusChip({ alert }) {
+  const chip = alertStatusChip(alert);
+  return chip.url
+    ? <Link href={chip.url} className={chip.className}>{chip.text}</Link>
+    : <span className={chip.className}>{chip.text}</span>;
+}
+
+// Inline form to mute one advisory, mirroring PauseForm in CheckDrawer.jsx.
+function MuteForm({ repo, alert, csrf, onDone, onCancel }) {
+  const hasFix = Boolean(alert.fixed_in);
+  const [note, setNote] = useState("");
+  const [mode, setMode] = useState(hasFix ? "for_30d" : "until_fix");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  const radioName = `mute-mode-${repo.name}-${alert.id}`;
+  const save = async (e) => {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      const path = `/api/updates/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.repo)}/alerts/${encodeURIComponent(alert.id)}/mute`;
+      await send("PUT", path, { mode, note }, csrf);
+      onDone();
+    } catch (err) {
+      setError(err.message);
+      setBusy(false);
+    }
+  };
+  return (
+    <form className="pause-form mute-form" onSubmit={save}>
+      <label className="field">
+        <span>Why (optional)</span>
+        <input value={note} maxLength={240} autoFocus onChange={(e) => setNote(e.target.value)}
+               placeholder="Not exposed: atlas does not use ImageMath" />
+      </label>
+      {!hasFix ? (
+        <label className="toggle">
+          <input type="radio" name={radioName} checked={mode === "until_fix"} onChange={() => setMode("until_fix")} />
+          <span><strong>Until a fix is published</strong>
+            <small>Returns if a fix ships and is not installed yet.</small></span>
+        </label>
+      ) : (
+        <label className="toggle">
+          <input type="radio" name={radioName} checked={mode === "for_30d"} onChange={() => setMode("for_30d")} />
+          <span><strong>For 30 days</strong>
+            <small>Returns in 30 days if still open.</small></span>
+        </label>
+      )}
+      <label className="toggle">
+        <input type="radio" name={radioName} checked={mode === "until_unmuted"} onChange={() => setMode("until_unmuted")} />
+        <span><strong>Until I unmute it</strong>
+          <small>Stays quiet for this advisory. Returns if it becomes critical or actively exploited.</small></span>
+      </label>
+      {error && <p className="form-error">{error}</p>}
+      <div className="actions">
+        <button className="btn btn-small" type="submit" disabled={busy}>{busy ? "Muting…" : "Mute alert"}</button>
+        <button className="link-button" type="button" disabled={busy} onClick={onCancel}>Cancel</button>
+      </div>
+    </form>
+  );
+}
+
 function Details({ repo, now, csrf, reload }) {
   const [confirmHide, setConfirmHide] = useState(false);
   const [hiding, setHiding] = useState(false);
   const [hideErr, setHideErr] = useState(null);
+  const [mutingId, setMutingId] = useState(null);
+  const [showMuted, setShowMuted] = useState(false);
+  const [busyAlert, setBusyAlert] = useState(null);
+  const [alertErr, setAlertErr] = useState(null);
   const byGate = repo.merged.filter((m) => isAuto(m.by)).length;
   const wireHref = csrf && !repo.check ? `#/?add=${encodeURIComponent(repo.name)}` : null;
   const built = (repo.track ?? []).some((s) => s.key === "built" && s.status === "done");
   const deployed = (repo.track ?? []).some((s) => s.key === "deployed");
   const fullName = repo.owner && repo.repo ? `${repo.owner}/${repo.repo}` : null;
+  const mutedAlerts = repo.muted_alerts ?? [];
   const imageHint = repo.owner && repo.repo && repo.main?.sha
     ? `ghcr.io/${repo.owner.toLowerCase()}/${repo.repo.toLowerCase()}:sha-${repo.main.sha}` : null;
   const hideRepo = async () => {
@@ -177,6 +247,18 @@ function Details({ repo, now, csrf, reload }) {
       setHideErr(e.message);
       setHiding(false);
     }
+  };
+  const deleteMute = async (alertId) => {
+    setBusyAlert(alertId);
+    setAlertErr(null);
+    try {
+      const path = `/api/updates/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.repo)}/alerts/${encodeURIComponent(alertId)}/mute`;
+      await send("DELETE", path, undefined, csrf);
+      reload?.();
+    } catch (e) {
+      setAlertErr(e.message);
+    }
+    setBusyAlert(null);
   };
   return (
     <div className="app-more">
@@ -220,23 +302,99 @@ function Details({ repo, now, csrf, reload }) {
         <>
           <h4 className="eyebrow">security alerts</h4>
           <ul className="prs alerts">
-            {repo.alerts.map((a) => (
-              <li key={`${a.url}-${a.package}-${a.id ?? ""}`}>
-                <Link href={a.url}>{a.package}: {a.summary}{a.id ? ` (${a.id})` : ""}</Link>
-                <span className={`chip sev-${a.severity}`}>{a.severity}</span>
-                {a.source === "lockfile" && <span className="chip">lockfile</span>}
-                {a.created_at && <span className="muted">open {agoText(now - a.created_at)}</span>}
-              </li>
-            ))}
+            {repo.alerts.map((a) => {
+              const canMute = Boolean(csrf && repo.owner && repo.repo && a.id && ALERT_ID_RE.test(a.id));
+              return (
+                <li key={`${a.url}-${a.package}-${a.id ?? ""}`} className="alert-item">
+                  <div className="alert-line">
+                    <Link href={a.url} className="alert-title">{a.package}: {a.summary}{a.id ? ` (${a.id})` : ""}</Link>
+                    <span className={`chip sev-${a.severity}`}>{a.severity}</span>
+                    {a.source === "lockfile" && <span className="chip">lockfile</span>}
+                    <StatusChip alert={a} />
+                    {a.created_at && <span className="muted">open {agoText(now - a.created_at)}</span>}
+                    {canMute && mutingId !== a.id && (
+                      <button className="link-button alert-action" type="button" onClick={() => setMutingId(a.id)}>
+                        Mute
+                      </button>
+                    )}
+                  </div>
+                  {a.returned && (
+                    <div className="alert-meta muted small">
+                      <span>{returnedText(a.returned)}</span>
+                      {csrf && repo.owner && repo.repo && a.returned.alert_id && (
+                        <button className="link-button small alert-action" type="button"
+                                disabled={busyAlert === a.returned.alert_id}
+                                onClick={() => deleteMute(a.returned.alert_id)}>
+                          {busyAlert === a.returned.alert_id ? "Clearing…" : "Clear note"}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                  {canMute && mutingId === a.id && (
+                    <MuteForm repo={repo} alert={a} csrf={csrf}
+                              onCancel={() => setMutingId(null)}
+                              onDone={() => { setMutingId(null); reload?.(); }} />
+                  )}
+                </li>
+              );
+            })}
           </ul>
         </>
       )}
+      {mutedAlerts.length > 0 && (
+        <div className="muted-alerts">
+          <button className="link-button muted-toggle small" type="button" aria-expanded={showMuted}
+                  onClick={() => setShowMuted((v) => !v)}>
+            <span>{mutedAlerts.length} muted alert{mutedAlerts.length === 1 ? "" : "s"}</span>
+            <span className="app-chev" aria-hidden="true">▸</span>
+          </button>
+          {showMuted && (
+            <ul className="prs alerts alerts-muted">
+              {mutedAlerts.map((a) => {
+                const m = a.mute;
+                const mid = m?.alert_id || a.id;
+                const canUnmute = Boolean(csrf && repo.owner && repo.repo && mid);
+                return (
+                  <li key={`muted-${a.url}-${a.package}-${mid ?? ""}`} className="alert-item">
+                    <div className="alert-line">
+                      <Link href={a.url} className="alert-title">{a.package}: {a.summary}{a.id ? ` (${a.id})` : ""}</Link>
+                      <span className="chip">{a.severity}</span>
+                      {a.source === "lockfile" && <span className="chip">lockfile</span>}
+                      <StatusChip alert={a} />
+                      {canUnmute && (
+                        <button className="link-button alert-action" type="button"
+                                disabled={busyAlert === mid}
+                                onClick={() => deleteMute(mid)}>
+                          {busyAlert === mid ? "Unmuting…" : "Unmute"}
+                        </button>
+                      )}
+                    </div>
+                    {m && (
+                      <div className="alert-meta muted small">
+                        {m.note ? <>“{m.note}”. </> : null}
+                        Muted {agoText(now - m.muted_at)} · {muteReturnLabel(m, now)}
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+      )}
+      {alertErr && <p className="form-error small" role="alert">{alertErr}</p>}
       {repo.owner && <Pipeline repo={repo} csrf={csrf} />}
       <p className="app-facts">
         <Link href={repo.url}>{repo.name} on GitHub</Link>
         {repo.main && <span className="mono">sha-{repo.main.sha}</span>}
         <span>{repo.merged.length} merged in 14 days{repo.merged.length ? `, ${byGate} by the gate` : ""}</span>
-        <span>{repo.alerts == null ? "alerts unreadable" : repo.alerts.length ? "" : "no open alerts"}</span>
+        <span>
+          {repo.alerts == null
+            ? "alerts unreadable"
+            : (repo.alerts.length || mutedAlerts.length)
+              ? ""
+              : "no open alerts"}
+        </span>
         {repo.check && <a href={`#/check/${encodeURIComponent(repo.check)}`}>health check: {repo.check}</a>}
         {csrf && fullName && !repo.configured && !confirmHide && (
           <button className="link-button" onClick={() => setConfirmHide(true)}>Hide from Apps</button>
@@ -265,9 +423,7 @@ function AppRow({ repo, state, now, open, onToggle, grouped, csrf, reload }) {
   // When it went live if we know, else when its newest change merged.
   const when = state.deployedAt ? `deployed ${agoText(now - state.deployedAt)}`
     : repo.main?.started_at ? `merged ${agoText(now - repo.main.started_at)}` : "";
-  const alerts = repo.alerts?.length ?? 0;
-  const worstAlert = alerts > 0 ? (["critical", "high", "medium", "low", "unrated"]
-    .find((s) => repo.alerts.some((a) => a.severity === s)) ?? "unrated") : null;
+  const summary = alertSummary(repo.alerts);
   return (
     <li id={`app-${repo.name}`} className={`app app-${state.tone}`}>
       <button className="app-row" aria-expanded={open} onClick={onToggle}>
@@ -277,7 +433,11 @@ function AppRow({ repo, state, now, open, onToggle, grouped, csrf, reload }) {
         {/* Up to date, the newest change says it all; how it ships sits in the label column. */}
         <span className="app-sentence">{grouped ? lastChange(repo) : state.sentence}</span>
         <span className="app-when">
-          {alerts > 0 && <span className={`chip sev-${worstAlert}`}>{alerts} alert{alerts > 1 ? "s" : ""}</span>}
+          {summary && (
+            <span className={summary.kind === "actionable" ? `chip sev-${summary.severity}` : "chip chip-unfixed"}>
+              {summary.label}
+            </span>
+          )}
           {when}
           <span className="app-chev" aria-hidden="true">▸</span>
         </span>

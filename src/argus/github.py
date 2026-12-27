@@ -69,21 +69,156 @@ def is_major(title: str) -> bool:
     return a != b or (a == "0" and (a2 or "0") != (b2 or "0"))
 
 
-def stuck_fixes(state: dict, exploited: Callable[[str], bool] = lambda cve: False) -> list[dict]:
+def _pr_matches_package(pkg: str, title: str) -> bool:
+    if not pkg:
+        return False
+    name = re.escape(pkg)
+    return bool(re.search(rf"(?<![\w./@-]){name}(?![\w./-])", title, re.IGNORECASE))
+
+
+def matching_pr(pkg: str, updates: Sequence[dict] | None) -> dict | None:
+    """Matching open Dependabot PR for `pkg`, if one exists in `updates`."""
+    for u in updates or []:
+        if _pr_matches_package(pkg, u.get("title", "")):
+            return {
+                "number": u["number"],
+                "url": u["url"],
+                "waits_for_you": bool(u.get("waits_for_you")),
+                "ci": u.get("ci", "none"),
+            }
+    return None
+
+
+def alert_identifiers(alert: dict) -> set[str]:
+    """Every non-empty canonical identifier on an alert (id, ghsa, cve)."""
+    return {str(v) for k in ("id", "ghsa", "cve") if (v := alert.get(k))}
+
+
+def is_actionable(alert: dict, updates: Sequence[dict] | None = None,
+                  exploited: Callable[[str], bool] = lambda cve: False) -> bool:
+    """Whether an unmuted security alert needs the owner's eyes now:
+    - critical or on CISA KEV (exploited), even if unfixed; OR
+    - fixed_in is set and no auto-merging PR is already green/running for it."""
+    if alert.get("severity") == "critical":
+        return True
+    if alert.get("cve") and exploited(alert["cve"]):
+        return True
+    if alert.get("fixed_in"):
+        pr = alert["pr"] if "pr" in alert else matching_pr(alert.get("package", ""), updates)
+        auto_merging = (pr is not None and not pr.get("waits_for_you")
+                        and pr.get("ci") in ("running", "success"))
+        return not auto_merging
+    return False
+
+
+def mute_return_reason(alert: dict, mute: dict, now: float,
+                       is_exploited: bool = False) -> str | None:
+    """Return None while `mute` is active for `alert`, or a plain-English reason
+    why the alert returned."""
+    if is_exploited:
+        return "actively exploited"
+    mode = mute.get("mode", "")
+    sev = alert.get("severity", "")
+    muted_sev = mute.get("muted_severity", "")
+    if mode == "until_fix":
+        if sev == "critical":
+            return "now marked critical"
+        if alert.get("fixed_in"):
+            return f"fixed in {alert['fixed_in']}"
+        return None
+    if mode == "for_30d":
+        if sev == "critical" and muted_sev != "critical":
+            return "now marked critical"
+        if now >= (mute.get("until") or 0):
+            return "30-day mute ended"
+        return None
+    if mode == "until_unmuted":
+        if sev == "critical" and muted_sev != "critical":
+            return "now marked critical"
+        return None
+    return "mute ended"
+
+
+def _match_mute(alert: dict, mutes: Sequence[dict], now: float,
+                is_exploited: bool) -> tuple[dict | None, str | None]:
+    ids = alert_identifiers(alert)
+    if not ids or not mutes:
+        return None, None
+    hits = [m for m in mutes if m.get("alert_id") in ids]
+    if not hits:
+        return None, None
+    # Prefer an active mute if multiple identifiers somehow have rows; else newest.
+    for m in hits:
+        reason = mute_return_reason(alert, m, now, is_exploited)
+        if reason is None:
+            return m, None
+    newest = max(hits, key=lambda m: m.get("muted_at", 0))
+    return newest, mute_return_reason(alert, newest, now, is_exploited)
+
+
+def evaluate_alerts(alerts: list[dict] | None, updates: Sequence[dict] | None,
+                    mutes: Sequence[dict], now: float,
+                    exploited: Callable[[str], bool] = lambda cve: False
+                    ) -> tuple[list[dict] | None, list[dict]]:
+    """Evaluate mutes and actionability on read. Returns (open_alerts, muted_alerts)."""
+    if alerts is None:
+        return None, []
+    open_alerts: list[dict] = []
+    muted_alerts: list[dict] = []
+    for a in alerts:
+        pr = a["pr"] if "pr" in a else matching_pr(a.get("package", ""), updates)
+        is_exp = bool(a.get("cve") and exploited(a["cve"]))
+        enriched = {
+            **a,
+            "fixed_in": a.get("fixed_in"),
+            "pr": pr,
+            "exploited": is_exp,
+            "actionable": is_actionable({**a, "pr": pr}, updates, exploited),
+        }
+        mute, reason = _match_mute(enriched, mutes, now, is_exp)
+        if mute is None:
+            open_alerts.append({**enriched, "returned": None})
+        elif reason is None:
+            muted_alerts.append({
+                **enriched,
+                "mute": {k: mute[k] for k in (
+                    "alert_id", "mode", "note", "muted_at", "until", "muted_severity")},
+            })
+        else:
+            open_alerts.append({
+                **enriched,
+                "returned": {
+                    "alert_id": mute["alert_id"],
+                    "reason": reason,
+                    "note": mute.get("note", ""),
+                    "muted_at": mute.get("muted_at"),
+                },
+            })
+    return open_alerts, muted_alerts
+
+
+def stuck_fixes(state: dict, exploited: Callable[[str], bool] = lambda cve: False,
+                mutes: Sequence[dict] | None = None, now: float | None = None) -> list[dict]:
     """Security alerts that cannot wait and whose fix will not arrive on its own
     (design decision 22, for apps): critical, or a flaw being exploited, with an
     update PR for that package that waits for the owner (a major version) or
-    fails its checks. Patch and minor fixes merge and deploy by themselves, and
-    an alert with no PR yet has nothing to press: neither is listed."""
+    fails its checks. Patch and minor fixes merge and deploy by themselves, an
+    alert with no PR yet has nothing to press, and alerts with an active mute
+    are skipped: none of those is listed."""
     out = []
+    check_now = time.time() if now is None else now
     for a in state.get("alerts") or []:
-        hot = "exploited" if a.get("cve") and exploited(a["cve"]) else (
+        is_exp = bool(a.get("cve") and exploited(a["cve"]))
+        hot = "exploited" if is_exp else (
             "critical" if a.get("severity") == "critical" else "")
         if not hot:
             continue
-        name = re.escape(a["package"])
+        if mutes:
+            mute, reason = _match_mute(a, mutes, check_now, is_exp)
+            if mute is not None and reason is None:
+                continue
         for u in state.get("updates") or []:
-            if not re.search(rf"(?<![\w./@-]){name}(?![\w./-])", u["title"], re.IGNORECASE):
+            if not _pr_matches_package(a["package"], u["title"]):
                 continue
             why = ("waits" if u["waits_for_you"] else "failing" if u["ci"] == "failure" else "")
             if why:
@@ -130,9 +265,11 @@ class _Auth(httpx.Auth):
 class Poller:
     def __init__(self, creds: Credentials | str | None, clock: Callable[[], float] = time.time,
                  transport: httpx.AsyncBaseTransport | None = None,
-                 auditor: lockaudit.LockAuditor | None = None) -> None:
+                 auditor: lockaudit.LockAuditor | None = None,
+                 on_poll: Callable[[list[dict], float], None] | None = None) -> None:
         self.clock = clock
         self.auditor = auditor
+        self.on_poll = on_poll
         self.client = httpx.AsyncClient(
             base_url=API, timeout=20, transport=transport, auth=_Auth(self),
             headers={"Accept": "application/vnd.github+json",
@@ -230,6 +367,8 @@ class Poller:
         self.repos = {s["name"]: s for s in states}
         self.targets = targets
         self.last_success, self.last_error, self.failures = self.clock(), "", 0
+        if self.on_poll is not None:
+            self.on_poll(states, self.last_success)
 
     @property
     def shown_error(self) -> str:
@@ -340,14 +479,35 @@ class Poller:
             log.warning("%s: ignoring stale main build %s (older than previous %s)",
                         t.name, main["sha"] if main else "none", prev["sha"])
             main = prev
+        updates = [await self._update(base, p) for p in open_prs
+                   if p["user"]["login"] == DEPENDABOT]
         gh_alerts = None if alerts is None else [
-            {"severity": a["security_vulnerability"]["severity"],
-             "package": a["security_vulnerability"]["package"]["name"],
-             "summary": a["security_advisory"]["summary"],
-             "cve": a["security_advisory"].get("cve_id") or "",
-             "created_at": ts(a["created_at"]), "url": a["html_url"]}
+            {
+                "id": ((a.get("security_advisory") or {}).get("ghsa_id")
+                       or (a.get("security_advisory") or {}).get("cve_id")
+                       or (str(a["number"]) if a.get("number") is not None else "")),
+                "ghsa": (a.get("security_advisory") or {}).get("ghsa_id") or "",
+                "severity": a["security_vulnerability"]["severity"],
+                "package": a["security_vulnerability"]["package"]["name"],
+                "summary": a["security_advisory"]["summary"],
+                "cve": a["security_advisory"].get("cve_id") or "",
+                "fixed_in": (
+                    (a["security_vulnerability"].get("first_patched_version") or {}).get(
+                        "identifier") or None
+                ),
+                "created_at": ts(a["created_at"]),
+                "url": a["html_url"],
+                "source": "dependabot",
+            }
             for a in alerts
         ]
+        merged_alerts = lockaudit.merge_alerts(gh_alerts, lock_alerts)
+        if merged_alerts is not None:
+            merged_alerts = [
+                {**a, "fixed_in": a.get("fixed_in"),
+                 "pr": matching_pr(a.get("package", ""), updates)}
+                for a in merged_alerts
+            ]
         return {
             "name": t.name,
             "branch": t.branch,
@@ -355,8 +515,7 @@ class Poller:
             "url": f"https://github.com/{t.owner}/{repo.name}",
             "check": repo.check or None,
             "main": main,
-            "updates": [await self._update(base, p) for p in open_prs
-                        if p["user"]["login"] == DEPENDABOT],
+            "updates": updates,
             "merged": [
                 {"number": p["number"], "title": p["title"], "url": p["html_url"],
                  "merged_at": ts(p["merged_at"]),
@@ -364,7 +523,7 @@ class Poller:
                  "dependabot": p["user"]["login"] == DEPENDABOT}
                 for p in merged
             ],
-            "alerts": lockaudit.merge_alerts(gh_alerts, lock_alerts),
+            "alerts": merged_alerts,
             "stack": await self._stack(gh, repo, hosts) if gh and repo.stack else None,
             "dependabot": dependabot_runs((dyn or {}).get("workflow_runs", [])),
             "missing_dependabot": missing_dep,
@@ -587,8 +746,16 @@ def track(state: dict, check: dict | None, beats: dict[str, dict], now: float,
 
     ups = state["updates"]
     dep = state.get("dependabot")
-    n = len(state.get("alerts") or [])
-    alerts = f". {n} open security alert{'s' if n > 1 else ''}" if n else ""
+    open_alerts = state.get("alerts") or []
+    act = sum(1 for a in open_alerts
+              if (a["actionable"] if "actionable" in a else is_actionable(a, ups)))
+    unfixed = len(open_alerts) - act
+    if act:
+        alerts = f". {act} open security alert{'s' if act > 1 else ''}"
+    elif unfixed:
+        alerts = f". {unfixed} unfixed security alert{'s' if unfixed > 1 else ''}"
+    else:
+        alerts = ""
     failing = [p for p in ups if p["ci"] == "failure" and not p["waits_for_you"]]
     waiting = [p for p in ups if p["waits_for_you"]]
     # Green for an hour and not merged: the gate is missing or broken in this

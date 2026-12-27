@@ -1049,3 +1049,77 @@ export function wanderGaze(rand) {
   if (rand() < 0.25) return { x: 0, y: 0 };
   return gazeAt(rand() * 2 * Math.PI, 0.35 + rand() * 0.65);
 }
+
+// ---- security alerts on Apps (Updates view) ----
+
+const ALERT_SEVERITIES = ["critical", "high", "medium", "low", "unrated"];
+
+// Collapsed app row chip: colored "N alert(s)" only when at least 1 unmuted alert
+// is actionable; muted neutral "N unfixed" when only unfixed alerts remain; else null.
+export function alertSummary(alerts = []) {
+  const list = alerts ?? [];
+  const actionable = list.filter((a) => a.actionable !== false);
+  if (actionable.length > 0) {
+    const worst = ALERT_SEVERITIES.find((s) => actionable.some((a) => a.severity === s)) ?? "unrated";
+    return {
+      kind: "actionable",
+      count: actionable.length,
+      severity: worst,
+      label: `${actionable.length} alert${actionable.length > 1 ? "s" : ""}`,
+    };
+  }
+  const unfixed = list.filter((a) => !a.fixed_in);
+  if (unfixed.length > 0) {
+    return {
+      kind: "unfixed",
+      count: unfixed.length,
+      severity: null,
+      label: `${unfixed.length} unfixed`,
+    };
+  }
+  return null;
+}
+
+// Inline status chip for one advisory row: matching PR, fixed_in, or no fix yet.
+export function alertStatusChip(alert) {
+  if (alert?.pr) {
+    const n = alert.pr.number;
+    if (alert.pr.waits_for_you) {
+      return { text: `PR #${n} waits for you`, className: "chip chip-link chip-critical", url: alert.pr.url };
+    }
+    if (alert.pr.ci === "failure") {
+      return { text: `PR #${n} failed CI`, className: "chip chip-link ci-failure", url: alert.pr.url };
+    }
+    if (alert.pr.ci === "success") {
+      return { text: `PR #${n} passed CI`, className: "chip chip-link ci-success", url: alert.pr.url };
+    }
+    return { text: `PR #${n} running`, className: "chip chip-link ci-running", url: alert.pr.url };
+  }
+  if (alert?.fixed_in) {
+    return { text: `fixed in ${alert.fixed_in}`, className: "chip", url: null };
+  }
+  return { text: "no fix yet", className: "chip chip-unfixed", url: null };
+}
+
+// Plain-English return timing for a muted advisory.
+export function muteReturnLabel(mute, now) {
+  if (!mute) return "";
+  if (mute.mode === "until_fix") return "Returns when a fix ships";
+  if (mute.mode === "for_30d") {
+    const left = Math.max(0, (mute.until ?? 0) - now);
+    if (left >= 86400) return `Returns in ${Math.ceil(left / 86400)}d`;
+    if (left >= 3600) return `Returns in ${Math.ceil(left / 3600)}h`;
+    return "Returns soon";
+  }
+  return "Until unmuted";
+}
+
+// Second line shown on an open advisory whose previous mute ended.
+export function returnedText(returned) {
+  if (!returned) return "";
+  const head = `Returned: ${returned.reason}.`;
+  if (!returned.note) return head;
+  const note = returned.note.trim();
+  const punctuated = /[.!?]$/.test(note) ? note : `${note}.`;
+  return `${head} Your note: “${punctuated}”`;
+}

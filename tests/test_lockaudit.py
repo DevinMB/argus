@@ -254,16 +254,132 @@ async def test_querybatch_follows_next_page_token():
 
 
 def test_merge_alerts_deduplicates_by_cve_and_ghsa():
-    gh = [{"severity": "medium", "package": "libsqlite3-sys", "summary": "SQLite flaw",
-           "cve": "CVE-2026-119375", "url": "https://github.com/a/b/security/dependabot/1"}]
+    gh = [
+        {"id": "GHSA-72w2-rjgg-q729", "ghsa": "GHSA-72w2-rjgg-q729",
+         "severity": "medium", "package": "libsqlite3-sys", "summary": "SQLite flaw",
+         "cve": "CVE-2026-119375", "url": "https://github.com/a/b/security/dependabot/1"},
+        {"id": "GHSA-rr9w-vmjp-9cg9", "ghsa": "GHSA-rr9w-vmjp-9cg9",
+         "severity": "medium", "package": "pillow", "summary": "ImageMath flaw",
+         "cve": "", "url": "https://github.com/a/b/security/dependabot/2"},
+    ]
     lock = [
         {"id": "RUSTSEC-2026-0459", "ghsa": "GHSA-72w2-rjgg-q729", "severity": "medium",
          "package": "libsqlite3-sys", "summary": "dup", "cve": "CVE-2026-119375",
          "url": "https://rustsec.org/advisories/RUSTSEC-2026-0459.html", "source": "lockfile"},
+        {"id": "GHSA-rr9w-vmjp-9cg9", "ghsa": "GHSA-rr9w-vmjp-9cg9", "severity": "medium",
+         "package": "pillow", "summary": "dup without cve", "cve": "",
+         "url": "https://osv.dev/vulnerability/GHSA-rr9w-vmjp-9cg9", "source": "lockfile"},
         {"id": "RUSTSEC-2026-0387", "ghsa": "", "severity": "unrated",
          "package": "crypto-bigint", "summary": "timing", "cve": "",
          "url": "https://rustsec.org/advisories/RUSTSEC-2026-0387.html", "source": "lockfile"},
     ]
     merged = merge_alerts(gh, lock)
-    assert len(merged) == 2
-    assert {a["package"] for a in merged} == {"libsqlite3-sys", "crypto-bigint"}
+    assert len(merged) == 3
+    assert {a["package"] for a in merged} == {"libsqlite3-sys", "pillow", "crypto-bigint"}
+
+
+def test_to_alert_multi_branch_fixed_in():
+    # 1. Only last_affected exists -> fixed_in is None.
+    only_last = {
+        "id": "GHSA-rr9w-vmjp-9cg9",
+        "summary": "Pillow ImageMath flaw",
+        "database_specific": {"severity": "MODERATE"},
+        "affected": [{
+            "package": {"ecosystem": "PyPI", "name": "Pillow"},
+            "ranges": [{"type": "ECOSYSTEM", "events": [
+                {"introduced": "0"}, {"last_affected": "13.0.0"},
+            ]}],
+        }],
+    }
+    a1 = lockaudit.to_alert(only_last, "pillow", "requirements.txt", eco="PyPI", ver="13.0.0")
+    assert a1 is not None
+    assert a1["id"] == "GHSA-rr9w-vmjp-9cg9"
+    assert a1["ghsa"] == "GHSA-rr9w-vmjp-9cg9"
+    assert a1["severity"] == "medium"
+    assert a1["fixed_in"] is None
+
+    # 2. Only an older branch (12.1.1) has a fix for installed 13.0.0 -> fixed_in is None.
+    older_branch = {
+        "id": "GHSA-rr9w-vmjp-9cg9",
+        "summary": "Pillow ImageMath flaw",
+        "database_specific": {"severity": "MODERATE"},
+        "affected": [
+            {
+                "package": {"ecosystem": "PyPI", "name": "Pillow"},
+                "ranges": [
+                    {"type": "ECOSYSTEM", "events": [
+                        {"introduced": "12.0.0"}, {"fixed": "12.1.1"},
+                    ]},
+                    {"type": "ECOSYSTEM", "events": [
+                        {"introduced": "13.0.0"}, {"last_affected": "13.0.0"},
+                    ]},
+                    # GIT commit hashes must be ignored.
+                    {"type": "GIT", "events": [{"introduced": "0"}, {"fixed": "deadbeef"}]},
+                ],
+            },
+            # Different package or ecosystem must be ignored.
+            {
+                "package": {"ecosystem": "npm", "name": "pillow"},
+                "ranges": [{"type": "SEMVER", "events": [
+                    {"introduced": "0"}, {"fixed": "13.0.1"},
+                ]}],
+            },
+        ],
+    }
+    a2 = lockaudit.to_alert(older_branch, "pillow", "requirements.txt", eco="PyPI", ver="13.0.0")
+    assert a2["fixed_in"] is None
+    # On the 12.x branch, 12.1.1 IS a fix for 12.0.5.
+    a2_old = lockaudit.to_alert(
+        older_branch, "pillow", "requirements.txt", eco="PyPI", ver="12.0.5")
+    assert a2_old["fixed_in"] == "12.1.1"
+
+    # 3. Once 13.1.0 > 13.0.0 ships (even alongside 14.0.0), lowest fixed > 13.0.0 is "13.1.0".
+    fixed_shipped = {
+        "id": "GHSA-rr9w-vmjp-9cg9",
+        "summary": "Pillow ImageMath flaw",
+        "database_specific": {"severity": "MODERATE"},
+        "affected": [{
+            "package": {"ecosystem": "PyPI", "name": "Pillow"},
+            "ranges": [
+                {"type": "ECOSYSTEM", "events": [{"introduced": "12.0.0"}, {"fixed": "12.1.1"}]},
+                {"type": "ECOSYSTEM", "events": [{"introduced": "13.0.0"}, {"fixed": "13.1.0"}]},
+                {"type": "ECOSYSTEM", "events": [{"introduced": "14.0.0"}, {"fixed": "14.0.0"}]},
+            ],
+        }],
+    }
+    a3 = lockaudit.to_alert(fixed_shipped, "pillow", "requirements.txt", eco="PyPI", ver="13.0.0")
+    assert a3["fixed_in"] == "13.1.0"
+
+
+@pytest.mark.asyncio
+async def test_lock_auditor_passes_eco_and_version_into_fixed_in():
+    def handler(req: httpx.Request) -> httpx.Response:
+        url = str(req.url)
+        if url == OSV_BATCH:
+            return httpx.Response(200, json={"results": [
+                {"vulns": [{"id": "GHSA-rr9w-vmjp-9cg9"}]},
+            ]})
+        if url == OSV_VULN + "GHSA-rr9w-vmjp-9cg9":
+            return httpx.Response(200, json={
+                "id": "GHSA-rr9w-vmjp-9cg9",
+                "summary": "Pillow ImageMath flaw",
+                "database_specific": {"severity": "MODERATE"},
+                "affected": [{
+                    "package": {"ecosystem": "PyPI", "name": "Pillow"},
+                    "ranges": [
+                        {"type": "ECOSYSTEM", "events": [
+                            {"introduced": "12.0.0"}, {"fixed": "12.1.1"}]},
+                        {"type": "ECOSYSTEM", "events": [
+                            {"introduced": "13.0.0"}, {"last_affected": "13.0.0"}]},
+                    ],
+                }],
+            })
+        return httpx.Response(404)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        auditor = LockAuditor(client, clock=lambda: 1000.0)
+        res = await auditor.scan(
+            "atlas", (("requirements.txt", "sha1"),), {"requirements.txt": "pillow==13.0.0\n"})
+        assert res.status == "ok" and len(res.alerts) == 1
+        assert res.alerts[0]["id"] == "GHSA-rr9w-vmjp-9cg9"
+        assert res.alerts[0]["fixed_in"] is None
